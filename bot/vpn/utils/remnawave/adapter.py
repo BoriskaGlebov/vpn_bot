@@ -256,6 +256,7 @@ class RemnawaveAdapter:
                 expire_at=expire_at,
                 hwid_device_limit=device_limit,
                 active_internal_squads=squads,
+                tag=sub_type.upper(),
             )
         )
 
@@ -324,7 +325,10 @@ class RemnawaveAdapter:
         return updated
 
     async def set_tier(self, config_id: str, sub_type: str) -> None:
-        """Переключает пользователя на squad'ы другого уровня подписки.
+        """Переключает пользователя на squad'ы другого уровня подписки и метку.
+
+        Вместе со squad'ами обновляет `tag` (`sub_type` в верхнем регистре),
+        чтобы метка в админке панели не разошлась с реальным уровнем.
 
         Args:
             config_id: Числовой id пользователя на панели (в виде строки).
@@ -337,7 +341,11 @@ class RemnawaveAdapter:
         """
         squads = self._squads_for_tier(sub_type)
         await self._patch_user(
-            RemnawaveUserUpdate(id=int(config_id), active_internal_squads=squads)
+            RemnawaveUserUpdate(
+                id=int(config_id),
+                active_internal_squads=squads,
+                tag=sub_type.upper(),
+            )
         )
 
     async def delete_config(self, config_id: str) -> bool:

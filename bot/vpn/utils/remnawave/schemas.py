@@ -34,6 +34,9 @@ class RemnawaveUserCreate(RemnawaveBaseModel):
             пользователь.
         status (str): Статус пользователя на панели (`ACTIVE`/`DISABLED`/
             `LIMITED`/`EXPIRED` — см. `USERS_STATUS` в контракте панели).
+        tag (str): Метка пользователя на панели — уровень подписки в верхнем
+            регистре (`ADMIN`/`FOUNDER`/`PREMIUM`/`STANDARD`/...), для
+            группировки и фильтрации в админке панели.
 
     """
 
@@ -43,6 +46,7 @@ class RemnawaveUserCreate(RemnawaveBaseModel):
     hwid_device_limit: int
     active_internal_squads: list[UUID]
     status: str = "ACTIVE"
+    tag: str
 
 
 class RemnawaveUserUpdate(RemnawaveBaseModel):
@@ -58,6 +62,8 @@ class RemnawaveUserUpdate(RemnawaveBaseModel):
         hwid_device_limit (int | None): Новый лимит устройств (HWID).
         active_internal_squads (list[UUID] | None): Новый список squad'ов.
         status (str | None): Новый статус пользователя на панели.
+        tag (str | None): Новая метка уровня подписки (верхний регистр);
+            обновляется вместе со сменой тира. `None` — не трогать.
 
     """
 
@@ -66,6 +72,7 @@ class RemnawaveUserUpdate(RemnawaveBaseModel):
     hwid_device_limit: int | None = None
     active_internal_squads: list[UUID] | None = None
     status: str | None = None
+    tag: str | None = None
 
 
 class RemnawaveInternalSquadRef(RemnawaveBaseModel):
