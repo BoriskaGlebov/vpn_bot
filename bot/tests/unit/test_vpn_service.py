@@ -1996,3 +1996,84 @@ async def test_revoke_config_access_remnawave_routes_to_remnawave_only(mocker):
     remnawave.delete_config.assert_awaited_once_with(config_id="42")
     xray_registry.get_optional.assert_not_called()
     xray_registry.all.assert_not_called()
+
+
+def _service_for_tier(mocker):
+    """Собирает VPNService с моками — для тестов выбора тира Remnawave."""
+    return VPNService(
+        mocker.AsyncMock(), mocker.AsyncMock(), mocker.Mock(), mocker.AsyncMock()
+    )
+
+
+def test_remnawave_tier_admin_returns_admin(mocker, monkeypatch):
+    """tg_id в admin_ids -> тир 'admin' независимо от типа подписки."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(999, SimpleNamespace(type="premium")) == "admin"
+
+
+def test_remnawave_tier_non_admin_uses_subscription_type(mocker, monkeypatch):
+    """tg_id не админ -> тир из подписки."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(123, SimpleNamespace(type="premium")) == "premium"
+
+
+def test_remnawave_tier_non_admin_none_type_defaults_standard(mocker, monkeypatch):
+    """Не админ, type=None -> 'standard'."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(123, SimpleNamespace(type=None)) == "standard"
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_admin_uses_admin_tier(
+    mocker, tg_user, monkeypatch
+):
+    """Админ -> add_new_config получает sub_type='admin' (admin-squad), не тариф подписки."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {tg_user.id})
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="premium",
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+    remnawave.add_new_config.return_value = ({"remnawave": ["42"]}, "https://sub/x")
+
+    await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    assert remnawave.add_new_config.await_args.kwargs["sub_type"] == "admin"
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_admin_uses_admin_tier(mocker, monkeypatch):
+    """Админ -> set_tier получает 'admin', а не тариф подписки."""
+    remnawave = mocker.AsyncMock()
+    service = VPNService(
+        mocker.AsyncMock(), mocker.AsyncMock(), mocker.Mock(), remnawave
+    )
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {777})
+
+    user = mocker.Mock(telegram_id=777)
+    user.current_subscription = SimpleNamespace(
+        type="premium", is_active=True, end_date=None
+    )
+    user.vpn_configs = [mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"])]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_awaited_once_with("42", "admin")
