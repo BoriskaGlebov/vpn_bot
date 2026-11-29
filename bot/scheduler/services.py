@@ -320,37 +320,39 @@ class SchedulerBotService:
             if cfg.node_name is not None
             else None
         )
-        if node is not None and node.xray is not None and node.xray.decommissioned:
-            # Нода выведена из эксплуатации: панель погашена, клиентов на ней
-            # уже нет — конфиг чистим только из БД (подстраховка, если забыли
-            # удалить вручную), без обращения к панели и без ошибки.
-            logger.info(
-                "Нода {} decommissioned — конфиг {} чистим только из БД",
-                cfg.node_name,
-                cfg.file_name,
-            )
-            return DeleteStatus.NOT_FOUND
+        if node is not None and node.xray is not None:
+            if node.xray.decommissioned:
+                # Нода выведена из эксплуатации: панель погашена, клиентов на
+                # ней уже нет — конфиг чистим только из БД (подстраховка, если
+                # забыли удалить вручную), без обращения к панели и без ошибки.
+                logger.info(
+                    "Нода {} decommissioned — конфиг {} чистим только из БД",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.NOT_FOUND
+            if not node.xray.enabled:
+                # Нода намеренно выключена в конфиге, но НЕ помечена
+                # decommissioned: панель могла остаться живой, удалять запись
+                # вслепую нельзя. ERROR: вызывающий код сохранит запись и
+                # уведомит админа, пока ноду не вернут в строй или не пометят
+                # decommissioned.
+                logger.error(
+                    "Нода {} выключена (не decommissioned) — конфиг {} не "
+                    "трогаю, зову админа",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.ERROR
 
         known_adapter = self.xray_registry.get_optional(cfg.node_name)
-        if cfg.node_name is not None and known_adapter is None:
-            # Панель ноды недоступна/выключена, но НЕ помечена decommissioned:
-            # удалять запись вслепую нельзя — конфиг может быть ещё жив на
-            # панели. Возвращаем ERROR: вызывающий код сохранит запись в БД и
-            # уведомит админа (консистентность БД↔панель до явного решения —
-            # вернуть ноду в строй или пометить её decommissioned).
-            logger.error(
-                "Нет адаптера для ноды {} (не decommissioned) — конфиг {} "
-                "не трогаю, зову админа",
-                cfg.node_name,
-                cfg.file_name,
-            )
-            return DeleteStatus.ERROR
-
         if known_adapter is not None and cfg.node_name is not None:
             locations: list[str] = [cfg.node_name]
         else:
-            # node_name не задан (легаси-записи) — перебор только по нодам с
-            # живым адаптером, чтобы `get()` не упал на отсутствующем.
+            # node_name не задан (легаси), нода удалена из конфига, либо адаптер
+            # отсутствует по иной причине — перебор по нодам с живым адаптером:
+            # не нашли нигде → NOT_FOUND → запись чистится (поведение до #374).
+            # `get()` не упадёт KeyError, т.к. список отфильтрован по наличию.
             locations = [
                 loc
                 for loc in ALL_LOCATIONS

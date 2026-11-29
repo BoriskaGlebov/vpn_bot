@@ -346,12 +346,35 @@ async def test_fallback_delete_3xui_disabled_not_decommissioned_returns_error(
     cfg.config_ids = ["id1"]
     node = MagicMock()
     node.xray.decommissioned = False
+    node.xray.enabled = False
     monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
     service.xray_registry.get_optional.return_value = None
 
     result = await service._fallback_delete_3xui(cfg)
 
     assert result == DeleteStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_fallback_delete_3xui_unknown_node_cleaned_not_errored(
+    service, monkeypatch
+):
+    """node_name не в конфиге (нода удалена) -> перебор живых адаптеров -> NOT_FOUND, запись чистится.
+
+    Регрессия a0399e1: раньше «node_name задан, адаптера нет» давало ERROR и
+    запись не удалялась ни у кого, чья нода выпала из реестра. Теперь ERROR —
+    только для нод, явно выключенных в конфиге (xray.enabled=false).
+    """
+    cfg = MagicMock()
+    cfg.node_name = "gone"
+    cfg.config_ids = ["id1"]
+    # Ноды нет в конфиге вообще → settings_bot.vpn.get_optional вернёт None.
+    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: None)
+    service.xray_registry.get_optional.return_value = None  # и адаптеров нет
+
+    result = await service._fallback_delete_3xui(cfg)
+
+    assert result == DeleteStatus.NOT_FOUND
 
 
 @pytest.mark.asyncio
