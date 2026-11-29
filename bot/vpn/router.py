@@ -89,10 +89,6 @@ class VPNRouter(BaseRouter):
         is_premium = IsPremium(user_adapter=self.user_adapter)
         self.router.message.middleware(LocationFlagMiddleware())
 
-        # Remnawave-подписка — выдаётся всем пользователям с активной
-        # подпиской. Регистрируем, только если интеграция реально включена:
-        # иначе у хендлера нет адаптера, а кнопки `VPN_PRO` всё равно нет в
-        # клавиатуре (см. `main_kb`).
         if settings_bot.remnawave is not None and settings_bot.remnawave.enabled:
             self.router.message.register(
                 self.generate_remnawave_subscription,

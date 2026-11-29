@@ -179,6 +179,10 @@ class XRaySettings(SettingsCommon):
         username (SecretStr): Логин панели.
         password (SecretStr): Пароль панели.
         inbounds (list[SInbound]): Список inbound-конфигураций.
+        decommissioned (bool): Панель 3x-ui этой ноды выведена из эксплуатации
+            (погашена при переезде на Remnawave). При `True` адаптер ноды не
+            создаётся, кнопка не показывается, а планировщик считает её конфиги
+            заведомо отсутствующими — без попыток достучаться и без спама админам.
 
     Properties
         url_panel (str): Домен панели (panel_host, либо "panel.{host}" по умолчанию).
@@ -187,6 +191,7 @@ class XRaySettings(SettingsCommon):
 
     host: str = "undefined"
     enabled: bool = True
+    decommissioned: bool = False
     panel_host: str | None = None
     panel_prefix: str = "undefined"
     subscription_prefix: str = "undefined"
@@ -314,8 +319,10 @@ class VPNNode(SettingsCommon):
 
     @property
     def xray_available(self) -> bool:
-        """Xray сконфигурирован и включён."""
-        return self.xray is not None and self.xray.enabled
+        """Xray сконфигурирован, включён и не выведен из эксплуатации."""
+        return (
+            self.xray is not None and self.xray.enabled and not self.xray.decommissioned
+        )
 
     @property
     def amnezia_available(self) -> bool:

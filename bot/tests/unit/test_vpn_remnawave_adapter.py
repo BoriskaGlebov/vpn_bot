@@ -320,3 +320,30 @@ def test_remnawave_adapter_satisfies_panel_protocol():
         proto_params = list(inspect.signature(getattr(PanelAdapter, name)).parameters)
         impl_params = list(inspect.signature(impl).parameters)
         assert impl_params == proto_params, f"сигнатура {name} разошлась с Protocol"
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_sets_tag_from_sub_type(mocker):
+    """add_new_config -> в payload уходит tag = sub_type в верхнем регистре."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = (_user_envelope(user_id=42), 201)
+
+    await adapter.add_new_config(
+        tg_id=123,
+        expires_at=datetime.now(UTC) + timedelta(days=5),
+        sub_type="premium",
+        device_limit=2,
+    )
+
+    assert api_client.post.call_args.kwargs["json"]["tag"] == "PREMIUM"
+
+
+@pytest.mark.asyncio
+async def test_set_tier_updates_tag(mocker):
+    """set_tier -> в PATCH уходит tag = новый sub_type в верхнем регистре."""
+    adapter, api_client = _adapter(mocker)
+    api_client.patch.return_value = (_user_envelope(user_id=42), 200)
+
+    await adapter.set_tier(config_id="42", sub_type="founder")
+
+    assert api_client.patch.call_args.kwargs["json"]["tag"] == "FOUNDER"

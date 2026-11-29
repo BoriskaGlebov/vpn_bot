@@ -431,6 +431,27 @@ class VPNService:
 
         return sub_url
 
+    def _remnawave_tier(self, tg_id: int, sub: SSubscriptionOut) -> str:
+        """Ключ `tier_map` для выдачи Remnawave с учётом роли пользователя.
+
+        Админы (`settings_bot.core.admin_ids`) получают squad тира `admin`
+        независимо от своей подписки — канареечное тестирование идёт на
+        отдельном наборе squad, а не на боевом тарифе. Для остальных —
+        уровень из подписки (`sub.type`, по умолчанию `standard`).
+
+        Args:
+            tg_id: Telegram ID пользователя (проверяется против `admin_ids`).
+            sub: Действующая подписка пользователя.
+
+        Returns
+            str: Ключ в `[remnawave.tier_map]` — `admin` для админов, иначе
+                значение `sub.type`.
+
+        """
+        if tg_id in settings_bot.core.admin_ids:
+            return "admin"
+        return sub.type or "standard"
+
     async def generate_remnawave_subscription(self, tg_user: TGUser) -> str:
         """Создаёт новый Remnawave-конфиг пользователя и сохраняет его в БД.
 
@@ -447,7 +468,8 @@ class VPNService:
             1. Проверяет, что интеграция Remnawave включена.
             2. Через `_require_active_subscription` регистрирует пользователя и
                требует действующую подписку (БЕЗ проверки лимита слотов).
-            3. Берёт `sub_type` из `current_subscription.type`, `expires_at`
+            3. Определяет `sub_type` (`_remnawave_tier`: для `admin_ids` —
+               `admin`, иначе `current_subscription.type`), `expires_at`
                из `end_date` (`None` → бессрочная).
             4. Создаёт нового юзера на панели (`add_new_config` → POST).
             5. Сохраняет VPN-конфиг в БД (backend=remnawave,
@@ -482,7 +504,7 @@ class VPNService:
         if end and end.tzinfo is None:
             end = end.replace(tzinfo=settings_bot.core.tzinfo)
 
-        sub_type = sub.type or "standard"
+        sub_type = self._remnawave_tier(tg_user.id, sub)
 
         logger.debug(
             "Remnawave tg_id={} sub_type={} device_limit={} до {}",
@@ -794,7 +816,7 @@ class VPNService:
         if sub is None:
             return
 
-        sub_type = sub.type or "standard"
+        sub_type = self._remnawave_tier(user.telegram_id, sub)
 
         for cfg in user.vpn_configs:
             if cfg.backend != VPNBackend.REMNAWAVE:

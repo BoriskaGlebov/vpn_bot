@@ -315,12 +315,49 @@ class SchedulerBotService:
             return DeleteStatus.NOT_FOUND
         all_configs = cfg.config_ids
 
-        known_adapter = self.xray_registry.get_optional(cfg.node_name)
-        locations: list[str] = (
-            [cfg.node_name]
-            if known_adapter is not None and cfg.node_name is not None
-            else list(ALL_LOCATIONS)
+        node = (
+            settings_bot.vpn.get_optional(cfg.node_name)
+            if cfg.node_name is not None
+            else None
         )
+        if node is not None and node.xray is not None:
+            if node.xray.decommissioned:
+                # Нода выведена из эксплуатации: панель погашена, клиентов на
+                # ней уже нет — конфиг чистим только из БД (подстраховка, если
+                # забыли удалить вручную), без обращения к панели и без ошибки.
+                logger.info(
+                    "Нода {} decommissioned — конфиг {} чистим только из БД",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.NOT_FOUND
+            if not node.xray.enabled:
+                # Нода намеренно выключена в конфиге, но НЕ помечена
+                # decommissioned: панель могла остаться живой, удалять запись
+                # вслепую нельзя. ERROR: вызывающий код сохранит запись и
+                # уведомит админа, пока ноду не вернут в строй или не пометят
+                # decommissioned.
+                logger.error(
+                    "Нода {} выключена (не decommissioned) — конфиг {} не "
+                    "трогаю, зову админа",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.ERROR
+
+        known_adapter = self.xray_registry.get_optional(cfg.node_name)
+        if known_adapter is not None and cfg.node_name is not None:
+            locations: list[str] = [cfg.node_name]
+        else:
+            # node_name не задан (легаси), нода удалена из конфига, либо адаптер
+            # отсутствует по иной причине — перебор по нодам с живым адаптером:
+            # не нашли нигде → NOT_FOUND → запись чистится (поведение до #374).
+            # `get()` не упадёт KeyError, т.к. список отфильтрован по наличию.
+            locations = [
+                loc
+                for loc in ALL_LOCATIONS
+                if self.xray_registry.get_optional(loc) is not None
+            ]
 
         for serv_loc in locations:
             adapter = self.xray_registry.get(serv_loc)
