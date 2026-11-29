@@ -255,6 +255,7 @@ async def test_fallback_delete_3xui(service):
     adapter = AsyncMock()
     adapter.delete_config = AsyncMock(return_value=True)
     service.xray_registry.get_optional.return_value = adapter
+    service.xray_registry.get.return_value = adapter
 
     await service._fallback_delete_3xui(cfg)
 
@@ -299,6 +300,7 @@ async def test_fallback_delete_3xui_known_node_name_used_directly(service):
     known_adapter = AsyncMock()
     known_adapter.delete_config = AsyncMock(return_value=True)
     service.xray_registry.get_optional.return_value = known_adapter
+    service.xray_registry.get.return_value = known_adapter
 
     result = await service._fallback_delete_3xui(cfg)
 
@@ -308,23 +310,48 @@ async def test_fallback_delete_3xui_known_node_name_used_directly(service):
 
 
 @pytest.mark.asyncio
-async def test_fallback_delete_3xui_no_adapter_returns_not_found(service):
-    """Нода без адаптера (decommissioned/удалена) -> NOT_FOUND, без обращения к панели и писем.
+async def test_fallback_delete_3xui_decommissioned_returns_not_found(
+    service, monkeypatch
+):
+    """Нода decommissioned -> NOT_FOUND, к адаптерам не обращаемся (панель мертва, чистим БД).
 
-    Регрессия #374: раньше перебор ALL_LOCATIONS дёргал `registry.get(name)`,
-    который на отсутствующем адаптере бросал KeyError и ронял прогон; теперь
-    через `get_optional` нода без адаптера пропускается.
+    #374: подстраховка на случай, если клиентов на погашенной панели забыли
+    удалить вручную — запись спокойно уходит из БД, без обращения к панели.
     """
     cfg = MagicMock()
-    cfg.node_name = "dead"
+    cfg.node_name = "de"
     cfg.config_ids = ["id1"]
-    service.xray_registry.get_optional.return_value = None
-    service._handle_panel_error = AsyncMock()
+    node = MagicMock()
+    node.xray.decommissioned = True
+    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
 
     result = await service._fallback_delete_3xui(cfg)
 
     assert result == DeleteStatus.NOT_FOUND
-    service._handle_panel_error.assert_not_awaited()
+    service.xray_registry.get_optional.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fallback_delete_3xui_disabled_not_decommissioned_returns_error(
+    service, monkeypatch
+):
+    """Нода без адаптера, но НЕ decommissioned -> ERROR (запись держим, панель могла остаться живой).
+
+    #374: удалять вслепую нельзя — конфиг может быть ещё жив на выключенной,
+    но не выведенной из эксплуатации панели. ERROR заставит вызывающий код
+    сохранить запись и уведомить админа.
+    """
+    cfg = MagicMock()
+    cfg.node_name = "de"
+    cfg.config_ids = ["id1"]
+    node = MagicMock()
+    node.xray.decommissioned = False
+    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
+    service.xray_registry.get_optional.return_value = None
+
+    result = await service._fallback_delete_3xui(cfg)
+
+    assert result == DeleteStatus.ERROR
 
 
 @pytest.mark.asyncio

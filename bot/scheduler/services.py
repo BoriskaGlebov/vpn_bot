@@ -315,20 +315,50 @@ class SchedulerBotService:
             return DeleteStatus.NOT_FOUND
         all_configs = cfg.config_ids
 
-        known_adapter = self.xray_registry.get_optional(cfg.node_name)
-        locations: list[str] = (
-            [cfg.node_name]
-            if known_adapter is not None and cfg.node_name is not None
-            else list(ALL_LOCATIONS)
+        node = (
+            settings_bot.vpn.get_optional(cfg.node_name)
+            if cfg.node_name is not None
+            else None
         )
+        if node is not None and node.xray is not None and node.xray.decommissioned:
+            # Нода выведена из эксплуатации: панель погашена, клиентов на ней
+            # уже нет — конфиг чистим только из БД (подстраховка, если забыли
+            # удалить вручную), без обращения к панели и без ошибки.
+            logger.info(
+                "Нода {} decommissioned — конфиг {} чистим только из БД",
+                cfg.node_name,
+                cfg.file_name,
+            )
+            return DeleteStatus.NOT_FOUND
+
+        known_adapter = self.xray_registry.get_optional(cfg.node_name)
+        if cfg.node_name is not None and known_adapter is None:
+            # Панель ноды недоступна/выключена, но НЕ помечена decommissioned:
+            # удалять запись вслепую нельзя — конфиг может быть ещё жив на
+            # панели. Возвращаем ERROR: вызывающий код сохранит запись в БД и
+            # уведомит админа (консистентность БД↔панель до явного решения —
+            # вернуть ноду в строй или пометить её decommissioned).
+            logger.error(
+                "Нет адаптера для ноды {} (не decommissioned) — конфиг {} "
+                "не трогаю, зову админа",
+                cfg.node_name,
+                cfg.file_name,
+            )
+            return DeleteStatus.ERROR
+
+        if known_adapter is not None and cfg.node_name is not None:
+            locations: list[str] = [cfg.node_name]
+        else:
+            # node_name не задан (легаси-записи) — перебор только по нодам с
+            # живым адаптером, чтобы `get()` не упал на отсутствующем.
+            locations = [
+                loc
+                for loc in ALL_LOCATIONS
+                if self.xray_registry.get_optional(loc) is not None
+            ]
 
         for serv_loc in locations:
-            adapter = self.xray_registry.get_optional(serv_loc)
-            if adapter is None:
-                # Нода без адаптера (decommissioned или удалена из конфига) —
-                # достучаться нельзя, конфиг считаем заведомо отсутствующим, а
-                # не ошибкой: иначе `get()` бросил бы KeyError и уронил прогон.
-                continue
+            adapter = self.xray_registry.get(serv_loc)
             results = []
             for config_id in all_configs:
                 try:
