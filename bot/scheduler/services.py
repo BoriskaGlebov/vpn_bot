@@ -283,16 +283,18 @@ class SchedulerBotService:
     ) -> DeleteStatus:
         """Удаляет конфиг через панели 3x-ui, если не найден/не удалён по SSH.
 
-        Если `cfg.node_name` известен и такая нода реально зарегистрирована —
-        удаляет только там, без перебора остальных локаций. Иначе (старая
-        запись без `node_name`, либо нода с тех пор пропала из реестра) —
-        перебирает все локации (`ALL_LOCATIONS`), как раньше.
+        Маршрутизация по ноде конфига (`cfg.node_name`):
+        - `decommissioned` → `NOT_FOUND` (панель погашена, конфиг только из БД);
+        - в конфиге, но `xray.enabled=false` и не decommissioned → `ERROR`
+          (панель могла остаться живой, запись держим — вызывающий код
+          уведомит админа);
+        - с живым адаптером → удаляем на ней;
+        - неизвестна/удалена из конфига/`node_name` пуст → перебор живых
+          адаптеров (`get_optional` отфильтрован, `get()` не упадёт KeyError).
 
-        `cfg.config_ids` — единственный источник списка config_id. Раньше при
-        его отсутствии (старые записи) он парсился из `cfg.pub_key` —
-        перегрузка одного поля под два бэкенда (см. `DeletedVPNConfigSchema`);
-        миграция `1a242e081dff` заполнила `config_ids` для всех XRay-записей,
-        поэтому разбор `pub_key` больше не нужен.
+        `config_ids` — единственный источник id (миграция `1a242e081dff`
+        заполнила их для всех XRay-записей); `config_ids is None` → не
+        XRay-конфиг → `NOT_FOUND`.
 
         Args:
             cfg: Данные удаляемого конфига.
@@ -322,9 +324,6 @@ class SchedulerBotService:
         )
         if node is not None and node.xray is not None:
             if node.xray.decommissioned:
-                # Нода выведена из эксплуатации: панель погашена, клиентов на
-                # ней уже нет — конфиг чистим только из БД (подстраховка, если
-                # забыли удалить вручную), без обращения к панели и без ошибки.
                 logger.info(
                     "Нода {} decommissioned — конфиг {} чистим только из БД",
                     cfg.node_name,
@@ -332,11 +331,6 @@ class SchedulerBotService:
                 )
                 return DeleteStatus.NOT_FOUND
             if not node.xray.enabled:
-                # Нода намеренно выключена в конфиге, но НЕ помечена
-                # decommissioned: панель могла остаться живой, удалять запись
-                # вслепую нельзя. ERROR: вызывающий код сохранит запись и
-                # уведомит админа, пока ноду не вернут в строй или не пометят
-                # decommissioned.
                 logger.error(
                     "Нода {} выключена (не decommissioned) — конфиг {} не "
                     "трогаю, зову админа",
@@ -349,10 +343,6 @@ class SchedulerBotService:
         if known_adapter is not None and cfg.node_name is not None:
             locations: list[str] = [cfg.node_name]
         else:
-            # node_name не задан (легаси), нода удалена из конфига, либо адаптер
-            # отсутствует по иной причине — перебор по нодам с живым адаптером:
-            # не нашли нигде → NOT_FOUND → запись чистится (поведение до #374).
-            # `get()` не упадёт KeyError, т.к. список отфильтрован по наличию.
             locations = [
                 loc
                 for loc in ALL_LOCATIONS

@@ -36,12 +36,8 @@ ssh_lock = asyncio.Lock()
 xray_lock = asyncio.Lock()
 remnawave_lock = asyncio.Lock()
 
-# Лимит устройств (HWID) на один Remnawave-конфиг. Модель здесь —
-# "один клик пользователя = один новый юзер на панели = одна строка VPNConfig
-# в БД", поэтому лимит не зависит от типа подписки. Количество самих конфигов
-# у пользователя слотовым лимитом не ограничивается — устройства капит панель
-# через hwidDeviceLimit. Значение 2 даёт запас на переустановку клиента без
-# замены конфига (первый HWID закрепляется до явного сброса на панели).
+# HWID-лимит на один Remnawave-конфиг: запас на переустановку клиента без замены
+# конфига (первый HWID держится до явного сброса на панели).
 REMNAWAVE_DEVICE_LIMIT = 2
 
 SSHClientFactory = Callable[
@@ -198,8 +194,6 @@ class VPNService:
         if end and end.tzinfo is None:
             end = end.replace(tzinfo=settings_bot.core.tzinfo)
         if end is not None and end <= now:
-            # is_active мог устареть (обновляется только планировщиком) —
-            # если срок уже прошёл, бессрочный доступ выдавать нельзя.
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
         return user, sub
@@ -548,10 +542,9 @@ class VPNService:
                     try:
                         await self.remnawave.delete_config(config_id=cid)
                     except PanelError as exc:
-                        # Запись в БД не сохранилась, но пользователь на
-                        # панели остался — админ должен удалить вручную.
                         logger.critical(
-                            "Откат Remnawave-пользователя не удался tg_id={} id={}: {}",
+                            "Откат Remnawave-пользователя не удался (остался на "
+                            "панели, удалить вручную) tg_id={} id={}: {}",
                             tg_user.id,
                             cid,
                             exc,
