@@ -252,10 +252,12 @@ async def test_delete_from_ssh_not_found(service, monkeypatch):
 async def test_fallback_delete_3xui(service):
     cfg = MagicMock()
     cfg.config_ids = ["id1", "id2"]
+    adapter = AsyncMock()
+    adapter.delete_config = AsyncMock(return_value=True)
+    service.xray_registry.get_optional.return_value = adapter
 
     await service._fallback_delete_3xui(cfg)
 
-    adapter = service.xray_registry.get.return_value
     assert adapter.delete_config.await_count == 2
 
 
@@ -297,13 +299,32 @@ async def test_fallback_delete_3xui_known_node_name_used_directly(service):
     known_adapter = AsyncMock()
     known_adapter.delete_config = AsyncMock(return_value=True)
     service.xray_registry.get_optional.return_value = known_adapter
-    service.xray_registry.get.return_value = known_adapter
 
     result = await service._fallback_delete_3xui(cfg)
 
     assert result == DeleteStatus.DELETED
-    service.xray_registry.get.assert_called_once_with("sof")
+    service.xray_registry.get_optional.assert_any_call("sof")
     assert known_adapter.delete_config.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_fallback_delete_3xui_no_adapter_returns_not_found(service):
+    """Нода без адаптера (decommissioned/удалена) -> NOT_FOUND, без обращения к панели и писем.
+
+    Регрессия #374: раньше перебор ALL_LOCATIONS дёргал `registry.get(name)`,
+    который на отсутствующем адаптере бросал KeyError и ронял прогон; теперь
+    через `get_optional` нода без адаптера пропускается.
+    """
+    cfg = MagicMock()
+    cfg.node_name = "dead"
+    cfg.config_ids = ["id1"]
+    service.xray_registry.get_optional.return_value = None
+    service._handle_panel_error = AsyncMock()
+
+    result = await service._fallback_delete_3xui(cfg)
+
+    assert result == DeleteStatus.NOT_FOUND
+    service._handle_panel_error.assert_not_awaited()
 
 
 @pytest.mark.asyncio

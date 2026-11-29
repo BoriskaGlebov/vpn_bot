@@ -323,7 +323,12 @@ class SchedulerBotService:
         )
 
         for serv_loc in locations:
-            adapter = self.xray_registry.get(serv_loc)
+            adapter = self.xray_registry.get_optional(serv_loc)
+            if adapter is None:
+                # Нода без адаптера (decommissioned или удалена из конфига) —
+                # достучаться нельзя, конфиг считаем заведомо отсутствующим, а
+                # не ошибкой: иначе `get()` бросил бы KeyError и уронил прогон.
+                continue
             results = []
             for config_id in all_configs:
                 try:
