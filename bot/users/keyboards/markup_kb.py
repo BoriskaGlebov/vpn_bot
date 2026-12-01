@@ -29,10 +29,9 @@ def main_kb(
         builder.row(
             KeyboardButton(text=MainMenuText.PREMIUM.value),
         )
-        # Remnawave-подписка (один subscription-URL на все устройства)
-        # показывается перед XRay-локациями — это новый "флагманский"
-        # сценарий, который пользователь выбирает по умолчанию, а старые
-        # кнопки по странам остаются как запасной путь.
+        # Remnawave-подписка показывается перед XRay-локациями — это новый
+        # "флагманский" сценарий, который пользователь выбирает по умолчанию,
+        # а старые кнопки по странам остаются как запасной путь.
         remnawave_enabled = (
             settings_bot.remnawave is not None and settings_bot.remnawave.enabled
         )

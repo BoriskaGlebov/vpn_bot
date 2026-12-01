@@ -1,6 +1,6 @@
 <p align="center">
   <h1 align="center">VPN Boriska Bot</h1>
-  <p align="center">Telegram-бот + внутренний HTTP API для продажи и управления VPN-доступом (Amnezia/WireGuard и XRay/3x-ui), подписками, рефералами и MTProto-прокси.</p>
+  <p align="center">Telegram-бот + внутренний HTTP API для продажи и управления VPN-доступом (Amnezia/WireGuard, XRay/3x-ui и Remnawave), подписками, рефералами и MTProto-прокси.</p>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 Проект решает три связанные задачи одним репозиторием:
 
-- **Продажа VPN-доступа** через Telegram — выдача конфигов Amnezia/WireGuard и XRay, лимиты на пользователя, несколько VPN-нод/локаций.
+- **Продажа VPN-доступа** через Telegram — выдача конфигов Amnezia/WireGuard, XRay и подписок Remnawave, лимиты на пользователя, несколько VPN-нод/локаций.
 - **Подписки и монетизация** — тарифы (стандарт/премиум/founder), триал-период, оплата картой через платёжный шлюз (Platega) или вручную администратором, реферальная программа с бонусами.
 - **MTProto-прокси** (telemt) как дополнительный продукт для тех же пользователей.
 
@@ -93,7 +93,7 @@ vpn_bot/
 ├── bot/                  # Telegram-бот + FastAPI (webhook/polling)
 │   ├── payment/          # Провайдеры оплаты (Platega), вебхук платежей
 │   ├── subscription/     # Подписки, тарифы
-│   ├── vpn/               # Amnezia/WireGuard + XRay/3x-ui интеграции
+│   ├── vpn/               # Amnezia/WireGuard + XRay/3x-ui + Remnawave интеграции
 │   ├── referrals/         # Реферальная программа
 │   ├── scheduler/         # Ежедневная проверка подписок (cron)
 │   ├── admin/, users/, news/, help/, ...
@@ -142,7 +142,7 @@ cd vpn_bot
 poetry install --with dev        # с dev-инструментами (тесты, линтеры)
 # poetry install --without dev   # только рантайм, для прод-образа
 
-# Секреты — скопировать шаблон (обратите внимание на пробел в оригинальном имени)
+# Секреты — скопировать шаблон
 cp .env.example .env
 # Заполнить BOT_TOKEN, DB_PASSWORD, REDIS_PASSWORD, INTERNAL_API_SECRET и т.д. — см. ниже
 
@@ -185,7 +185,7 @@ python api/main.py      # http://localhost:8089/api/docs
 | AI (опционально) | `SECRET_KEY_AI`, `YANDEX_FOLDER_ID` | Yandex AI Studio; актуально только при локальной разработке AI-части |
 | API service | `SESSION_SECRET` | Ключ сессий админ-панели (SQLAdmin). Обязателен — без значения по умолчанию, `api/` не поднимется без него |
 | API service | `ADMIN_PANEL_USER`, `ADMIN_PANEL_PASSWORD_HASH` | Логин и хеш пароля входа в SQLAdmin — отдельные от учётных данных PostgreSQL (см. [«Не получается войти в админ-панель»](#не-получается-войти-в-админ-панель-sqladmin)) |
-| API service | `SKIP_INIT` (в `.env.example`) / `SKIP_AI_INIT` (в CI, `.github/workflows/ci.yml`) | Флаг пропуска тяжёлой инициализации AI-зависимостей при старте; имя в этих двух местах расходится — при добавлении в свой `.env` стоит свериться с тем, что реально читает код на момент использования |
+| API service | ~~`SKIP_INIT` / `SKIP_AI_INIT`~~ | **Ни одно из имён код не читает** (`grep -rn "skip_init\|SKIP_AI_INIT" --include="*.py"` пуст). `SKIP_AI_INIT` остался только в `.github/workflows/ci.yml`, где пишется в `.env` деплоя впустую. Задавать не нужно; строки подлежат удалению вместе с оживлением AI-модуля |
 | Платежи | `MERCHANT_ID`, `API_KEY` | Учётные данные платёжного шлюза (Platega) |
 | Internal | `INTERNAL_API_SECRET` | Общий секрет для запросов `bot/` → `api/` (заголовок `X-Internal-Secret`). Обязателен — без значения по умолчанию, `api/` не поднимется без него; значение должно совпадать с тем, что использует `bot/` |
 | Internal (api → bot) | `BOT_INTERNAL_API_KEY` | Ключ обратного канала `api/` → `bot/` (заголовок `X-API-Key`, эндпоинты `bot/internal/router.py`, сейчас `POST /internal/vpn/revoke` — отзыв доступа конфига на нодах; `api/` сам к панелям не ходит). Одно значение в окружении обоих сервисов. Необязателен: пустой ключ выключает канал (бот отвечает 403, клиент в `api/` не шлёт запросов) — закрыто по умолчанию. Адрес бота для `api/` — `BotChannelSettings` (`api/core/config.py`, по умолчанию `vpn_bot:8088`) |
@@ -273,7 +273,33 @@ subscription_prefix = "sub-xxxxx"
 panel_port = 5443
 subscription_port = 2096
 username = "admin"
+enabled = true                    # false — панель временно недоступна: адаптер не создаётся,
+                                  # кнопка скрыта, но конфиги на ней планировщик НЕ чистит
+decommissioned = false            # true — панель погашена навсегда: планировщик удаляет её
+                                  # конфиги из БД, не обращаясь к панели
 # + [[vpn.nodes.<name>.xray.inbounds]] — список { port, name } на ноду
+
+[remnawave]                       # опционально — одна панель Remnawave на всю установку
+api_url = "remnawave-panel.example.com"
+api_port = 443
+api_scheme = "https"
+api_prefix = "/api"
+enabled = true                    # false или отсутствие секции — бот стартует без Remnawave
+
+[remnawave.squads]                # наборы internal squad панели по уровню доступа;
+standard = ["<uuid>"]             # UUID берутся из самой панели (Internal Squads)
+premium = ["<uuid>", "<uuid>"]
+founder = ["<uuid>", "<uuid>"]
+admin = ["<uuid>"]                # канареечный набор для admin_ids, см. tier_map ниже
+
+[remnawave.tier_map]              # SubscriptionType → ключ в [remnawave.squads]
+trial = "standard"                # обязаны быть замаплены ВСЕ типы подписки,
+standard = "standard"             # иначе настройки не пройдут валидацию на старте
+premium = "premium"
+founder = "founder"
+ultimate = "premium"
+admin = "admin"                   # обязателен: админы из core.admin_ids получают этот
+                                  # набор вместо своего тарифа
 
 [db]
 host = "postgres"
@@ -373,7 +399,7 @@ make ci-checks        # весь набор проверок + тесты одн
 1. `bot/subscription/` создаёт транзакцию (`api/payment`) и получает от Platega ссылку на оплату.
 2. Platega шлёт результат на `POST /payment-webhook` (`bot/payment/router.py`) — подпись проверяется по заголовкам `X-MerchantId`/`X-Secret` (`PlategaProvider.verify_webhook`, сравнение constant-time).
 3. `PaymentWebhookService` разбирает событие и вызывает подтверждение/отмену на `api/` (эндпоинты `api/payment/router.py` под `POST /payment/transaction/webhook/{confirm,cancel}` — защищены отдельным заголовком `X-Internal-Secret`, так как у вебхука нет Telegram-контекста пользователя).
-4. При успехе продлевается подписка в БД и XRay-конфиги на всех панелях 3x-ui, начисляется реферальный бонус приглашавшему (если применимо).
+4. При успехе продлевается подписка в БД, XRay-конфиги на всех панелях 3x-ui и Remnawave-конфиги на панели (срок `expireAt` + squad'ы под новый тариф), начисляется реферальный бонус приглашавшему (если применимо). Ошибка панели не откатывает прошедшую оплату — только логируется.
 
 Подтверждение администратором вручную (перевод не через платёжный шлюз) идёт отдельным путём — `POST /payment/transaction/admin/confirm`.
 

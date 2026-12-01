@@ -52,6 +52,27 @@ _WG_CLIENT_BY_PROTOCOL_VERSION: dict[str, type[AsyncSSHClientWG]] = {
 }
 
 
+def subscription_end_aware(sub: SSubscriptionOut) -> datetime | None:
+    """Возвращает дату окончания подписки в таймзоне приложения.
+
+    `api/` отдаёт `end_date` без таймзоны, а сравнивать её приходится с
+    `datetime.now(settings_bot.core.tzinfo)` — наивную дату такое сравнение
+    роняет с `TypeError`.
+
+    Args:
+        sub (SSubscriptionOut): Подписка пользователя.
+
+    Returns
+        datetime | None: Дата окончания с таймзоной, либо `None` у
+            бессрочной подписки.
+
+    """
+    end = sub.end_date
+    if end is not None and end.tzinfo is None:
+        return end.replace(tzinfo=settings_bot.core.tzinfo)
+    return end
+
+
 def ssh_client_factory_for(node: VPNNode) -> type[AsyncSSHClientWG]:
     """Выбирает класс SSH-клиента для генерации AmneziaWG-конфига под ноду.
 
@@ -190,9 +211,7 @@ class VPNService:
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
         if end is not None and end <= now:
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
@@ -376,9 +395,7 @@ class VPNService:
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         if end is not None and end <= now:
             # is_active мог устареть (обновляется только планировщиком) —
@@ -494,9 +511,7 @@ class VPNService:
 
         user, sub = await self._require_active_subscription(tg_user)
 
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         sub_type = self._remnawave_tier(tg_user.id, sub)
 
@@ -661,9 +676,7 @@ class VPNService:
             return []
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         # `end=None` (бессрочная подписка) и «end уже в прошлом» (срок истёк/
         # истекает сегодня) — разные ситуации, раньше схлопнутые в одну
@@ -1082,9 +1095,7 @@ class VPNService:
             return []
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         if end is not None and end <= now:
             return []
