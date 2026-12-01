@@ -5,7 +5,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from loguru import logger
 
 from bot.app_error.api_error import APIClientError
-from bot.app_error.base_error import VPNConfigDeletionFailedError
+from bot.app_error.base_error import PanelError, VPNConfigDeletionFailedError
 from bot.core.config import settings_bot
 from bot.scheduler.adapter import SchedulerAPIAdapter
 from bot.scheduler.enums import DeleteStatus
@@ -22,7 +22,9 @@ from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import ssh_client_factory_for, ssh_lock
 from bot.vpn.utils.amnezia_exceptions import AmneziaError
 from bot.vpn.utils.amnezia_wg import AsyncSSHClientWG
-from bot.vpn.utils.x_ray_config import ThreeXUIAdapter, XRayRegistry
+from bot.vpn.utils.panel_protocol import PanelAdapter
+from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
+from bot.vpn.utils.x_ray_config import XRayRegistry
 from shared.enums.vpn_enum import VPNBackend
 
 m_subscription_local = settings_bot.messages.modes.subscription
@@ -89,6 +91,7 @@ class SchedulerBotService:
         bot: Bot,
         vpn_adapter: VPNAPIAdapter,
         xray_registry: XRayRegistry,
+        remnawave: RemnawaveAdapter | None = None,
     ) -> None:
         """Инициализация класса планировщика.
 
@@ -97,11 +100,15 @@ class SchedulerBotService:
             bot: Telegram bot instance для отправки сообщений.
             vpn_adapter: Клиента для обращения к API VPN
             xray_registry: Адаптеры для работы с 3xui панелью.
+            remnawave: Адаптер панели Remnawave. `None`, если интеграция
+                не настроена — удаление Remnawave-конфигов в этом случае
+                пропускается (обрабатывается в отдельной задаче).
 
         """
         self.api_adapter = adapter
         self.vpn_adapter = vpn_adapter
         self.xray_registry = xray_registry
+        self.remnawave = remnawave
         self.bot = bot
 
     async def _run_check_all(self) -> CheckAllSubscriptionsResponse | None:
@@ -193,24 +200,24 @@ class SchedulerBotService:
             error,
         )
 
-    async def _handle_xray_error(
+    async def _handle_panel_error(
         self,
-        client_cls: ThreeXUIAdapter,
+        client_cls: PanelAdapter,
         error: Exception,
         config_id: str,
         serv_loc: str,
     ) -> None:
-        """Логирует и уведомляет админов об ошибке запроса к 3x-ui панели.
+        """Логирует и уведомляет админов об ошибке запроса к панели управления.
 
         Args:
-            client_cls: Адаптер `ThreeXUIAdapter`, на котором произошла ошибка.
+            client_cls: Адаптер панели (`PanelAdapter`), на котором произошла ошибка.
             error: Исходное исключение (`APIClientError`).
             config_id: Идентификатор конфига, который пытались удалить.
             serv_loc: Локация/сервер, на котором произошла ошибка.
 
         """
         logger.error(
-            "Ошибка при осуществлении запроса к XRAY панели: ({}): {}",
+            "Ошибка при осуществлении запроса к панели управления: ({}): {}",
             str(client_cls),
             error,
         )
@@ -219,7 +226,7 @@ class SchedulerBotService:
             bot=self.bot,
             message_text=(
                 f"⚠️ Ошибка удаления config_id={config_id} в {serv_loc}: {error}\n\n"
-                f"ThreeXUIAdapter - {client_cls}"
+                f"PanelAdapter - {client_cls}"
             ),
         )
 
@@ -276,16 +283,18 @@ class SchedulerBotService:
     ) -> DeleteStatus:
         """Удаляет конфиг через панели 3x-ui, если не найден/не удалён по SSH.
 
-        Если `cfg.node_name` известен и такая нода реально зарегистрирована —
-        удаляет только там, без перебора остальных локаций. Иначе (старая
-        запись без `node_name`, либо нода с тех пор пропала из реестра) —
-        перебирает все локации (`ALL_LOCATIONS`), как раньше.
+        Маршрутизация по ноде конфига (`cfg.node_name`):
+        - `decommissioned` → `NOT_FOUND` (панель погашена, конфиг только из БД);
+        - в конфиге, но `xray.enabled=false` и не decommissioned → `ERROR`
+          (панель могла остаться живой, запись держим — вызывающий код
+          уведомит админа);
+        - с живым адаптером → удаляем на ней;
+        - неизвестна/удалена из конфига/`node_name` пуст → перебор живых
+          адаптеров (`get_optional` отфильтрован, `get()` не упадёт KeyError).
 
-        `cfg.config_ids` — единственный источник списка config_id. Раньше при
-        его отсутствии (старые записи) он парсился из `cfg.pub_key` —
-        перегрузка одного поля под два бэкенда (см. `DeletedVPNConfigSchema`);
-        миграция `1a242e081dff` заполнила `config_ids` для всех XRay-записей,
-        поэтому разбор `pub_key` больше не нужен.
+        `config_ids` — единственный источник id (миграция `1a242e081dff`
+        заполнила их для всех XRay-записей); `config_ids is None` → не
+        XRay-конфиг → `NOT_FOUND`.
 
         Args:
             cfg: Данные удаляемого конфига.
@@ -308,12 +317,37 @@ class SchedulerBotService:
             return DeleteStatus.NOT_FOUND
         all_configs = cfg.config_ids
 
-        known_adapter = self.xray_registry.get_optional(cfg.node_name)
-        locations: list[str] = (
-            [cfg.node_name]
-            if known_adapter is not None and cfg.node_name is not None
-            else list(ALL_LOCATIONS)
+        node = (
+            settings_bot.vpn.get_optional(cfg.node_name)
+            if cfg.node_name is not None
+            else None
         )
+        if node is not None and node.xray is not None:
+            if node.xray.decommissioned:
+                logger.info(
+                    "Нода {} decommissioned — конфиг {} чистим только из БД",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.NOT_FOUND
+            if not node.xray.enabled:
+                logger.error(
+                    "Нода {} выключена (не decommissioned) — конфиг {} не "
+                    "трогаю, зову админа",
+                    cfg.node_name,
+                    cfg.file_name,
+                )
+                return DeleteStatus.ERROR
+
+        known_adapter = self.xray_registry.get_optional(cfg.node_name)
+        if known_adapter is not None and cfg.node_name is not None:
+            locations: list[str] = [cfg.node_name]
+        else:
+            locations = [
+                loc
+                for loc in ALL_LOCATIONS
+                if self.xray_registry.get_optional(loc) is not None
+            ]
 
         for serv_loc in locations:
             adapter = self.xray_registry.get(serv_loc)
@@ -332,7 +366,7 @@ class SchedulerBotService:
                     )
                     results.append(False)
                     deletion_statistic.append(DeleteStatus.ERROR)
-                    await self._handle_xray_error(
+                    await self._handle_panel_error(
                         client_cls=adapter,
                         error=e,
                         config_id=config_id,
@@ -426,6 +460,51 @@ class SchedulerBotService:
             else DeleteStatus.ERROR
         )
 
+    async def _delete_from_remnawave(self, cfg: DeletedVPNConfigSchema) -> DeleteStatus:
+        """Удаляет Remnawave-конфиг на единственной панели по `config_ids`.
+
+        В отличие от 3x-ui, перебора нод нет — панель одна. Если интеграция
+        выключена (`remnawave=None`) — подтвердить удаление нечем, возвращаем
+        `ERROR` (запись в БД не трогаем).
+
+        Args:
+            cfg: Данные remnawave-конфига на удаление.
+
+        Returns
+            DeleteStatus: `DELETED` — хотя бы один `config_id` удалён;
+                `NOT_FOUND` — удалять нечего (нет `config_ids`) либо
+                пользователь уже отсутствует на панели; `ERROR` — ошибка
+                панели или интеграция выключена.
+
+        """
+        if self.remnawave is None:
+            logger.error(
+                "Remnawave-конфиг {}, но интеграция выключена — удаление невозможно",
+                cfg.file_name,
+            )
+            return DeleteStatus.ERROR
+        if not cfg.config_ids:
+            return DeleteStatus.NOT_FOUND
+
+        statuses: list[DeleteStatus] = []
+        for config_id in cfg.config_ids:
+            try:
+                found = await self.remnawave.delete_config(config_id=config_id)
+                statuses.append(
+                    DeleteStatus.DELETED if found else DeleteStatus.NOT_FOUND
+                )
+            except PanelError as exc:
+                logger.warning(
+                    "Ошибка удаления Remnawave config_id={}: {}", config_id, exc
+                )
+                statuses.append(DeleteStatus.ERROR)
+
+        if DeleteStatus.ERROR in statuses:
+            return DeleteStatus.ERROR
+        if DeleteStatus.DELETED in statuses:
+            return DeleteStatus.DELETED
+        return DeleteStatus.NOT_FOUND
+
     async def _trigger_config_deletion(
         self,
         tg_id: int,
@@ -433,11 +512,12 @@ class SchedulerBotService:
     ) -> int:
         """Оркестрирует последовательное удаление VPN-конфигов пользователя.
 
-        Для каждого конфига сначала пробует удалить его через SSH (Amnezia),
-        затем, если там не нашлось или произошла ошибка — через панель 3x-ui.
-        Из БД конфиг удаляется только если он реально удалён (или точно
-        не найден) хотя бы в одном из внешних сервисов; если оба сервиса
-        вернули ошибку — запись в БД намеренно не трогается, а админы
+        Remnawave-конфиг (`backend=remnawave`) удаляется на единственной
+        панели по `config_ids` (`_delete_from_remnawave`), без SSH/3x-ui.
+        Для прочих — сначала SSH (Amnezia), затем, если там не нашлось или
+        произошла ошибка — панель 3x-ui. Из БД конфиг удаляется только если
+        он реально удалён (или точно не найден) на нужном бэкенде; если
+        бэкенд вернул ошибку — запись в БД намеренно не трогается, а админы
         получают уведомление (см. `_notify_deletion_failed`).
 
         Args:
@@ -453,6 +533,18 @@ class SchedulerBotService:
         count_deleted = 0
         async with ssh_lock:
             for cfg in configs:
+                if cfg.backend == VPNBackend.REMNAWAVE:
+                    rw_status = await self._delete_from_remnawave(cfg)
+                    if rw_status in (DeleteStatus.DELETED, DeleteStatus.NOT_FOUND):
+                        await self._delete_from_db(cfg)
+                        count_deleted += 1
+                    else:
+                        logger.error(
+                            "Remnawave ошибка → НЕ удаляю из БД {}", cfg.file_name
+                        )
+                        await self._notify_deletion_failed(cfg)
+                    continue
+
                 ssh_status = await self._delete_from_ssh(cfg)
 
                 if ssh_status == DeleteStatus.DELETED:

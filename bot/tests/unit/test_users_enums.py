@@ -168,6 +168,23 @@ def test_xray_available_property():
     )
     assert node_xray_off.xray_available is False
 
+    node_xray_decommissioned = VPNNode(
+        host="h",
+        username="u",
+        container="c",
+        xray={
+            "host": "x",
+            "panel_prefix": "p",
+            "subscription_prefix": "s",
+            "panel_port": 1,
+            "subscription_port": 2,
+            "username": "a",
+            "password": "b",
+            "decommissioned": True,
+        },
+    )
+    assert node_xray_decommissioned.xray_available is False
+
 
 def test_amnezia_available_property():
     """amnezia_available отражает флаг amnezia_enabled."""

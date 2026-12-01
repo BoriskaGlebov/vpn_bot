@@ -10,7 +10,7 @@ common_timeout = 10
 timezone = "Europe/Moscow"
 
 
-admin_ids = [439653349,]
+admin_ids = [439653349, ]
 trial_period_days = 2
 
 # === LOGGER ===
@@ -45,9 +45,9 @@ use_polling = false
 # === PRICING ===
 [pricing]
 # Цена за тарифы 1, 3, 6, 12 месяцев и триал период на 7 дней
-price_map = {1 = 149, 3 = 399, 6 = 749, 12 = 1390}
-price_map_premium = {1 = 249, 3 = 699, 6 = 1290, 12 = 2490}
-price_map_founder = {1 = 199, 3 = 549, 6 = 1049, 12 = 1990}
+price_map = { 1 = 149, 3 = 399, 6 = 749, 12 = 1390 }
+price_map_premium = { 1 = 249, 3 = 699, 6 = 1290, 12 = 2490 }
+price_map_founder = { 1 = 199, 3 = 549, 6 = 1049, 12 = 1990 }
 
 # === PAYMENT ===
 [payment]
@@ -67,64 +67,24 @@ port = 8089
 [bot_channel]
 url = "vpn_bot"
 
-
 # === VPN SERVERS ===
+# Формат каждой секции: [base] → [xray] → [[xray.inbounds]]
+# premium = true  → нода доступна только премиум-пользователям
+# enabled = false → нода скрыта из бота, но остаётся в конфиге
+
+# ── 🇩🇪  DE — Германия │ vps01 │ dev (бот) ────────────────────────────────
+# Сервер, на котором крутится бот — для него доступно локальное подключение
 [vpn.nodes.de]
-#Сервер на котором крутится бот потому для него он локально может подключиться
 host = "vps01.boris-guard.pro"
 username = "boris01"
-#container_old="amnezia-awg"
+#container_old    = "amnezia-awg"
 container = "amnezia-awg2"
 protocol_version = "v3"
 use_local = true
-location_prefix= "DE"
-flag= "🇩🇪"
-enabled=true
-amnezia_enabled=true
-#
-#[vpn.nodes.fi]
-#host = "vpn-boriska.ru"
-#username = "prod_server"
-#container = "amnezia-awg2"
-##Сервер с допольнительным ВПН только подключение через ssh
-#use_local = true
-#location_prefix= "FI"
-#flag= "🇫🇮"
-
-[vpn.nodes.sof]
-host = "vps03-awg.boris-guard.pro"
-enabled=true
-amnezia_enabled=true
-username = "boris03"
-container = "amnezia-awg2"
-protocol_version = "v2"
-#Сервер с допольнительным ВПН только подключение через ssh
-use_local = false
-location_prefix= "SOF"
-flag= "🇧🇬"
-premium = true
-
-
-# === PROXY ===
-#[vpn.nodes.main.proxy]
-#prefix = "proxy-boriska"
-#container = "telemt"
-## по умолчанию порт 443 налр испльзовать его
-#port = 443
-#
-#[vpn.nodes.fi.proxy]
-#prefix = "proxy-boriska"
-#container = "telemt"
-## по умолчанию порт 443 налр испльзовать его
-#port = 443
-
-#[vpn.nodes.sof.proxy]
-#prefix = "proxy-boriska"
-#container = "telemt"
-## по умолчанию порт 443 налр испльзовать его
-#port = 443
-
-# === X-RAY ===
+location_prefix = "DE"
+flag = "🇩🇪"
+enabled = true
+amnezia_enabled = true
 
 [vpn.nodes.de.xray]
 host = "vps01-sub.boris-guard.pro"
@@ -134,6 +94,7 @@ subscription_prefix = "sub-45gh45"
 panel_port = 5443
 subscription_port = 2096
 username = "admin"
+enabled = true
 
 [[vpn.nodes.de.xray.inbounds]]
 port = 2054
@@ -145,25 +106,19 @@ port = 2055
 name = "🇩🇪 | TCP Reality Test"
 protocol = "vless_reality_tcp"
 
-#
-#[vpn.nodes.fi.xray]
-#host = "vpn-boriska.ru"
-#panel_prefix = "panel-78gh98"
-#subscription_prefix = "sub-45gh45"
-#panel_port = 5443
-#subscription_port = 2096
-#username = "admin"
-#
-#[[vpn.nodes.fi.xray.inbounds]]
-#port = 2054
-#name = "🇫🇮 | XHTTP Test"
-#protocol = "vless_reality_xhttp"
-#
-#[[vpn.nodes.fi.xray.inbounds]]
-#port = 2055
-#name = "🇫🇮 | TCP Reality Test"
-#protocol = "vless_reality_tcp"
 
+# ── 🇧🇬  SOF — Болгария (София) │ vps03 │ premium ──────────────────────────
+[vpn.nodes.sof]
+host = "vps03-awg.boris-guard.pro"
+username = "boris03"
+container = "amnezia-awg2"
+protocol_version = "v2"
+use_local = false
+location_prefix = "SOF"
+flag = "🇧🇬"
+enabled = true
+amnezia_enabled = true
+premium = true
 
 [vpn.nodes.sof.xray]
 host = "x-ray-boriska.pro"
@@ -173,6 +128,7 @@ subscription_prefix = "sub-dk-34gs"
 panel_port = 5443
 subscription_port = 2096
 username = "admin"
+enabled = true
 
 [[vpn.nodes.sof.xray.inbounds]]
 port = 2054
@@ -184,7 +140,27 @@ port = 2055
 name = "🇧🇬 | TCP Reality Test"
 protocol = "vless_reality_tcp"
 
+# === REMNAWAVE ===
+[remnawave]
+api_url = "remnawave-panel.boris-guard.pro"
+api_port = 443
+api_scheme = "https"
+api_prefix = "/api"
+enabled = true
 
+[remnawave.squads]
+admin = ["e64fe59d-e4f6-493f-9ed5-f63d836ea771"]
+standard = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37"]
+premium = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "43536187-6bab-4477-bf3f-44c31531118e"]
+founder = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "0ee70061-5194-4f6a-91f7-18e6333510bf"]
+
+[remnawave.tier_map]
+trial = "standard"
+standard = "standard"
+premium = "premium"
+founder = "founder"
+ultimate = "premium"
+admin = "admin"
 
 # === DB ===
 [db]

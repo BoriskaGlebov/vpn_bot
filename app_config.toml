@@ -127,6 +127,7 @@ subscription_prefix = "sub-dk-34gs"
 panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
+enabled             = true
 
 [[vpn.nodes.sof.xray.inbounds]]
 port     = 6443
@@ -158,6 +159,7 @@ subscription_prefix = "sub-dk-34gs"
 panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
+enabled             = true
 
 [[vpn.nodes.sto.xray.inbounds]]
 port     = 6443
@@ -190,6 +192,7 @@ subscription_prefix = "sub-dk-34gs"
 panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
+enabled             = true
 
 [[vpn.nodes.waw.xray.inbounds]]
 port     = 6443
@@ -222,6 +225,7 @@ protocol = "vless_reality_tcp"
 #panel_port          = 5443
 #subscription_port   = 2096
 #username            = "admin"
+#enabled             = true
 #
 #[[vpn.nodes.dk.xray.inbounds]]
 #port     = 6443
@@ -232,6 +236,28 @@ protocol = "vless_reality_tcp"
 #port     = 9443
 #name     = "🇩🇰 | TCP Reality Test"
 #protocol = "vless_reality_tcp"
+
+# === REMNAWAVE ===
+[remnawave]
+api_url = "remnawave-panel.boris-guard.pro"
+api_port = 443
+api_scheme = "https"
+api_prefix = "/api"
+enabled = false
+
+[remnawave.squads]
+admin = ["e64fe59d-e4f6-493f-9ed5-f63d836ea771"]
+standard = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37"]
+premium = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "43536187-6bab-4477-bf3f-44c31531118e"]
+founder = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "0ee70061-5194-4f6a-91f7-18e6333510bf"]
+
+[remnawave.tier_map]
+trial = "standard"
+standard = "standard"
+premium = "premium"
+founder = "founder"
+ultimate = "premium"
+admin = "admin"
 
 # === DB ===
 [db]

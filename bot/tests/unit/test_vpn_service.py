@@ -6,17 +6,23 @@ import pytest
 
 from bot.app_error.api_error import APIClientError
 from bot.app_error.base_error import (
+    AppError,
+    PanelError,
     SubscriptionNotFoundError,
     VPNConfigDeletionFailedError,
     VPNLimitError,
 )
 from bot.app_error.schema import ErrorDetail
+from bot.core.config import settings_bot
 from bot.users.schemas import SVPNConfigOut
 from bot.vpn.schemas import (
     SVPNCheckLimitResponse,
 )
 from bot.vpn.services import VPNService
 from bot.vpn.utils.amnezia_exceptions import AmneziaSSHError
+from shared.enums.vpn_enum import VPNBackend, VPNProtocol
+
+pytestmark = pytest.mark.vpn
 
 
 @pytest.mark.asyncio
@@ -1149,3 +1155,925 @@ async def test_extend_user_xray_subscription_not_found_anywhere_raises(
 
     with pytest.raises(ThreeXUIConfigNotFoundError):
         await service.extend_user_xray_subscription(user=user)
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_success(mocker, tg_user):
+    """Активная подписка и успешный ответ панели -> возвращается subscription_url, конфиг сохранён в БД."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+
+    remnawave.add_new_config.return_value = ({"remnawave": ["42"]}, "https://sub/x")
+
+    url = await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    assert url == "https://sub/x"
+    api_adapter.add_config.assert_awaited_once_with(
+        tg_id=123,
+        file_name="42",
+        pub_key="https://sub/x",
+        node_name=None,
+        backend=VPNBackend.REMNAWAVE,
+        protocol=VPNProtocol.REMNAWAVE_SUB,
+        config_ids=["42"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_not_configured_raises(mocker, tg_user):
+    """remnawave=None у сервиса -> AppError, лимиты/регистрация пользователя не проверяются."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    spy = mocker.patch.object(service, "_limit_and_user_inf", mocker.AsyncMock())
+
+    with pytest.raises(AppError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    spy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_no_subscription_raises(mocker, tg_user):
+    """_require_active_subscription поднял SubscriptionNotFoundError -> generate пробрасывает его, add_new_config не вызывается.
+
+    Сама логика "нет подписки / неактивна / истекла" теперь живёт в
+    `_require_active_subscription` и покрыта отдельными тестами на этот
+    метод — здесь проверяем только то, что `generate_remnawave_subscription`
+    корректно делегирует валидацию и ничего не глушит.
+    """
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
+    )
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    remnawave.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_inactive_subscription_raises(
+    mocker, tg_user
+):
+    """_require_active_subscription поднял SubscriptionNotFoundError (неактивная подписка) -> generate пробрасывает его."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
+    )
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    remnawave.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_expired_end_date_raises(mocker, tg_user):
+    """_require_active_subscription поднял SubscriptionNotFoundError (истёкшая подписка) -> generate пробрасывает его."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
+    )
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    remnawave.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_defaults_sub_type_to_standard(
+    mocker, tg_user
+):
+    """sub.type is None -> в add_new_config уходит sub_type='standard'."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type=None,
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+
+    remnawave.add_new_config.return_value = ({"remnawave": ["42"]}, "https://sub/x")
+
+    await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    assert remnawave.add_new_config.call_args.kwargs["sub_type"] == "standard"
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_empty_config_ids_raises(mocker, tg_user):
+    """add_new_config вернул пустой список id -> RuntimeError, add_config не вызывается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+
+    remnawave.add_new_config.return_value = ({"remnawave": []}, "https://sub/x")
+
+    with pytest.raises(RuntimeError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    api_adapter.add_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_db_error_rolls_back_panel_user(
+    mocker, tg_user
+):
+    """Ошибка сохранения конфига в БД -> исключение пробрасывается, панельный юзер удаляется по каждому config_id."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+
+    remnawave.add_new_config.return_value = (
+        {"remnawave": ["42", "43"]},
+        "https://sub/x",
+    )
+    api_adapter.add_config.side_effect = APIClientError(
+        ErrorDetail(code="db_error", message="DB error")
+    )
+
+    with pytest.raises(APIClientError):
+        await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    remnawave.delete_config.assert_any_await(config_id="42")
+    remnawave.delete_config.assert_any_await(config_id="43")
+    assert remnawave.delete_config.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_require_active_subscription_active_returns_user_and_sub_without_limit_check(
+    mocker, tg_user
+):
+    """Активная не истёкшая подписка -> (user, sub), check_limit вообще не вызывается (суть #373)."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.username = tg_user.username
+    user.first_name = tg_user.first_name
+    user.last_name = tg_user.last_name
+    sub = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    user.current_subscription = sub
+    user_adapter.register.return_value = (user, False)
+
+    result_user, result_sub = await service._require_active_subscription(tg_user)
+
+    assert result_user is user
+    assert result_sub is sub
+    api_adapter.check_limit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_require_active_subscription_can_add_false_does_not_block(
+    mocker, tg_user
+):
+    """can_add=False в check_limit никак не влияет: метод всё равно отдаёт подписку, check_limit не вызван."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.username = tg_user.username
+    user.first_name = tg_user.first_name
+    user.last_name = tg_user.last_name
+    sub = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    user.current_subscription = sub
+    user_adapter.register.return_value = (user, False)
+
+    # Даже если лимит слотов забит до отказа, он не должен иметь значения —
+    # панельная выдача не завязана на check_limit.
+    api_adapter.check_limit.return_value = SVPNCheckLimitResponse(
+        can_add=False,
+        limit=1,
+        current=1,
+    )
+
+    result_user, result_sub = await service._require_active_subscription(tg_user)
+
+    assert result_user is user
+    assert result_sub is sub
+    api_adapter.check_limit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_require_active_subscription_no_subscription_raises(mocker, tg_user):
+    """current_subscription is None -> SubscriptionNotFoundError."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.username = tg_user.username
+    user.first_name = tg_user.first_name
+    user.last_name = tg_user.last_name
+    user.current_subscription = None
+    user_adapter.register.return_value = (user, False)
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service._require_active_subscription(tg_user)
+
+    api_adapter.check_limit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_require_active_subscription_inactive_raises(mocker, tg_user):
+    """current_subscription.is_active=False -> SubscriptionNotFoundError."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.username = tg_user.username
+    user.first_name = tg_user.first_name
+    user.last_name = tg_user.last_name
+    user.current_subscription = SimpleNamespace(
+        is_active=False,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="standard",
+    )
+    user_adapter.register.return_value = (user, False)
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service._require_active_subscription(tg_user)
+
+    api_adapter.check_limit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_require_active_subscription_expired_end_date_raises(mocker, tg_user):
+    """is_active=True, но end_date в прошлом (tz-aware) -> SubscriptionNotFoundError."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.username = tg_user.username
+    user.first_name = tg_user.first_name
+    user.last_name = tg_user.last_name
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) - timedelta(days=1),
+        type="standard",
+    )
+    user_adapter.register.return_value = (user, False)
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service._require_active_subscription(tg_user)
+
+    api_adapter.check_limit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_single_config(mocker):
+    """Один remnawave-конфиг с одним config_id -> set_tier вызван один раз с его тарифом."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(type="premium")
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_awaited_once_with("42", "premium")
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_multiple_config_ids(mocker):
+    """Несколько config_ids в одном конфиге -> set_tier вызван по разу на каждый id."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(type="premium")
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42", "43"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+    assert remnawave.set_tier.await_count == 2
+    remnawave.set_tier.assert_any_await("42", "premium")
+    remnawave.set_tier.assert_any_await("43", "premium")
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_skips_non_remnawave_configs(mocker):
+    """Смешанные конфиги -> set_tier только для remnawave, xray-конфиг пропускается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(type="premium")
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+        mocker.Mock(backend=VPNBackend.XRAY, config_ids=["99"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_awaited_once_with("42", "premium")
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_disabled_integration_is_noop(mocker):
+    """remnawave=None у сервиса -> ничего не падает, set_tier не вызывается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(type="premium")
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_no_subscription_is_noop(mocker):
+    """current_subscription=None -> no-op, set_tier не вызывается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = None
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_defaults_type_to_standard(mocker):
+    """sub.type=None -> set_tier вызван с sub_type='standard'."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(type=None)
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_awaited_once_with("42", "standard")
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_dated_end_extends_config(mocker):
+    """Активная подписка с датой окончания в будущем -> extend_config вызван с этим end."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.extend_config.return_value = ["42"]
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    end = datetime(2999, 1, 1, tzinfo=settings_bot.core.tzinfo)
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=end, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == ["42"]
+    remnawave.extend_config.assert_awaited_once_with(["42"], end)
+    remnawave.set_unlimited_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_unlimited_sets_unlimited(mocker):
+    """Бессрочная подписка (end_date=None) -> set_unlimited_config, extend_config не вызывается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.set_unlimited_config.return_value = ["42"]
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=None, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == ["42"]
+    remnawave.set_unlimited_config.assert_awaited_once_with(["42"])
+    remnawave.extend_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_disabled_integration_is_noop(mocker):
+    """remnawave=None у сервиса -> [], без обращений к панели."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=None, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_no_active_subscription_is_noop(
+    mocker,
+):
+    """current_subscription=None или is_active=False -> [], без вызовов панели."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    user_no_sub = mocker.Mock(telegram_id=123)
+    user_no_sub.current_subscription = None
+    user_no_sub.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    user_inactive = mocker.Mock(telegram_id=123)
+    user_inactive.current_subscription = SimpleNamespace(
+        is_active=False, end_date=None, type="premium"
+    )
+    user_inactive.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    assert await service.extend_user_remnawave_subscription(user=user_no_sub) == []
+    assert await service.extend_user_remnawave_subscription(user=user_inactive) == []
+    remnawave.extend_config.assert_not_awaited()
+    remnawave.set_unlimited_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_expired_end_date_is_noop(mocker):
+    """end_date уже в прошлом -> [], без вызовов панели (подписка фактически истекла)."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    end = datetime(2000, 1, 1, tzinfo=settings_bot.core.tzinfo)
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=end, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == []
+    remnawave.extend_config.assert_not_awaited()
+    remnawave.set_unlimited_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_noop(
+    mocker,
+):
+    """Только xray/amnezia-конфиги -> [], без вызовов панели Remnawave."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    end = datetime(2999, 1, 1, tzinfo=settings_bot.core.tzinfo)
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=end, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.XRAY, config_ids=["99"]),
+        mocker.Mock(backend=VPNBackend.AMNEZIA, config_ids=None),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == []
+    remnawave.extend_config.assert_not_awaited()
+    remnawave.set_unlimited_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_user_remnawave_subscription_multiple_configs_merge_ids(mocker):
+    """Несколько remnawave-конфигов -> их config_ids склеены в один список на вызов."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.extend_config.return_value = ["42", "43", "44"]
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    end = datetime(2999, 1, 1, tzinfo=settings_bot.core.tzinfo)
+    user = mocker.Mock(telegram_id=123)
+    user.current_subscription = SimpleNamespace(
+        is_active=True, end_date=end, type="premium"
+    )
+    user.vpn_configs = [
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42", "43"]),
+        mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["44"]),
+    ]
+
+    result = await service.extend_user_remnawave_subscription(user=user)
+
+    assert result == ["42", "43", "44"]
+    remnawave.extend_config.assert_awaited_once_with(["42", "43", "44"], end)
+
+
+@pytest.mark.asyncio
+async def test_delete_from_remnawave_all_deleted_returns_true(mocker):
+    """Все config_ids удалены на панели -> True, delete_config вызван на каждый id."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.delete_config.return_value = True
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42", "43"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    result = await service._delete_from_remnawave(config)
+
+    assert result is True
+    remnawave.delete_config.assert_any_await(config_id="42")
+    remnawave.delete_config.assert_any_await(config_id="43")
+    assert remnawave.delete_config.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_delete_from_remnawave_none_found_returns_false(mocker):
+    """Все config_ids вернули False (уже нет на панели) -> False."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.delete_config.return_value = False
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42", "43"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    result = await service._delete_from_remnawave(config)
+
+    assert result is False
+
+
+@pytest.mark.asyncio
+async def test_delete_from_remnawave_disabled_integration_raises(mocker):
+    """remnawave=None -> VPNConfigDeletionFailedError (удаление не подтверждено)."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+
+    service = VPNService(api_adapter, user_adapter, xray_registry)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    with pytest.raises(VPNConfigDeletionFailedError):
+        await service._delete_from_remnawave(config)
+
+
+@pytest.mark.asyncio
+async def test_delete_from_remnawave_one_panel_error_rest_not_deleted_raises(mocker):
+    """Один delete_config кинул PanelError, остальные не удалили -> VPNConfigDeletionFailedError."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.delete_config.side_effect = [PanelError("boom"), False]
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42", "43"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    with pytest.raises(VPNConfigDeletionFailedError):
+        await service._delete_from_remnawave(config)
+
+
+@pytest.mark.asyncio
+async def test_delete_from_remnawave_one_deleted_other_panel_error_returns_true(
+    mocker,
+):
+    """Один удалён (True), другой кинул PanelError -> True, ошибка не поднимается."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.delete_config.side_effect = [True, PanelError("boom")]
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42", "43"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    result = await service._delete_from_remnawave(config)
+
+    assert result is True
+
+
+@pytest.mark.asyncio
+async def test_revoke_config_access_remnawave_routes_to_remnawave_only(mocker):
+    """backend=REMNAWAVE -> удаление через remnawave.delete_config, 3x-ui не трогаем."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    remnawave.delete_config.return_value = True
+
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    config = SVPNConfigOut(
+        id=1,
+        file_name="rw_user_123",
+        pub_key="https://sub/x",
+        backend=VPNBackend.REMNAWAVE,
+        config_ids=["42"],
+        created_at=datetime(2026, 1, 1),
+    )
+
+    result = await service.revoke_config_access(config)
+
+    assert result is True
+    remnawave.delete_config.assert_awaited_once_with(config_id="42")
+    xray_registry.get_optional.assert_not_called()
+    xray_registry.all.assert_not_called()
+
+
+def _service_for_tier(mocker):
+    """Собирает VPNService с моками — для тестов выбора тира Remnawave."""
+    return VPNService(
+        mocker.AsyncMock(), mocker.AsyncMock(), mocker.Mock(), mocker.AsyncMock()
+    )
+
+
+def test_remnawave_tier_admin_returns_admin(mocker, monkeypatch):
+    """tg_id в admin_ids -> тир 'admin' независимо от типа подписки."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(999, SimpleNamespace(type="premium")) == "admin"
+
+
+def test_remnawave_tier_non_admin_uses_subscription_type(mocker, monkeypatch):
+    """tg_id не админ -> тир из подписки."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(123, SimpleNamespace(type="premium")) == "premium"
+
+
+def test_remnawave_tier_non_admin_none_type_defaults_standard(mocker, monkeypatch):
+    """Не админ, type=None -> 'standard'."""
+    service = _service_for_tier(mocker)
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {999})
+
+    assert service._remnawave_tier(123, SimpleNamespace(type=None)) == "standard"
+
+
+@pytest.mark.asyncio
+async def test_generate_remnawave_subscription_admin_uses_admin_tier(
+    mocker, tg_user, monkeypatch
+):
+    """Админ -> add_new_config получает sub_type='admin' (admin-squad), не тариф подписки."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    xray_registry = mocker.Mock()
+    remnawave = mocker.AsyncMock()
+    service = VPNService(api_adapter, user_adapter, xray_registry, remnawave)
+
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {tg_user.id})
+    user = mocker.Mock(telegram_id=tg_user.id)
+    user.current_subscription = SimpleNamespace(
+        is_active=True,
+        end_date=datetime.now(settings_bot.core.tzinfo) + timedelta(days=5),
+        type="premium",
+    )
+    mocker.patch.object(
+        service,
+        "_require_active_subscription",
+        return_value=(user, user.current_subscription),
+    )
+    remnawave.add_new_config.return_value = ({"remnawave": ["42"]}, "https://sub/x")
+
+    await service.generate_remnawave_subscription(tg_user=tg_user)
+
+    assert remnawave.add_new_config.await_args.kwargs["sub_type"] == "admin"
+
+
+@pytest.mark.asyncio
+async def test_sync_remnawave_tier_admin_uses_admin_tier(mocker, monkeypatch):
+    """Админ -> set_tier получает 'admin', а не тариф подписки."""
+    remnawave = mocker.AsyncMock()
+    service = VPNService(
+        mocker.AsyncMock(), mocker.AsyncMock(), mocker.Mock(), remnawave
+    )
+    monkeypatch.setattr(settings_bot.core, "admin_ids", {777})
+
+    user = mocker.Mock(telegram_id=777)
+    user.current_subscription = SimpleNamespace(
+        type="premium", is_active=True, end_date=None
+    )
+    user.vpn_configs = [mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"])]
+
+    await service.sync_remnawave_tier(user=user)
+
+    remnawave.set_tier.assert_awaited_once_with("42", "admin")

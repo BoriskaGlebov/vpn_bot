@@ -11,13 +11,14 @@ from loguru import logger
 from bot.app_error.api_error import APIClientError
 from bot.app_error.base_error import (
     AppError,
+    PanelError,
     SubscriptionNotFoundError,
     VPNConfigDeletionFailedError,
     VPNLimitError,
 )
 from bot.core.config import VPNNode, settings_bot
 from bot.users.adapter import UsersAPIAdapter
-from bot.users.schemas import SUser, SUserOut, SVPNConfigOut
+from bot.users.schemas import SSubscriptionOut, SUser, SUserOut, SVPNConfigOut
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.utils.amnezia_exceptions import AmneziaError
 from bot.vpn.utils.amnezia_wg import (
@@ -26,12 +27,18 @@ from bot.vpn.utils.amnezia_wg import (
     AsyncSSHClientWG3,
 )
 from bot.vpn.utils.mtproto import HostDockerSSHClient, MTProtoProxy
+from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 from bot.vpn.utils.x_ray_config import ThreeXUIAdapter, XRayRegistry
-from bot.vpn.utils.x_ray_exceptions import ThreeXUIConfigNotFoundError, ThreeXUIError
+from bot.vpn.utils.x_ray_exceptions import ThreeXUIConfigNotFoundError
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
 
 ssh_lock = asyncio.Lock()
 xray_lock = asyncio.Lock()
+remnawave_lock = asyncio.Lock()
+
+# HWID-лимит на один Remnawave-конфиг: запас на переустановку клиента без замены
+# конфига (первый HWID держится до явного сброса на панели).
+REMNAWAVE_DEVICE_LIMIT = 2
 
 SSHClientFactory = Callable[
     ...,
@@ -43,6 +50,27 @@ _WG_CLIENT_BY_PROTOCOL_VERSION: dict[str, type[AsyncSSHClientWG]] = {
     "v2": AsyncSSHClientWG2,
     "v3": AsyncSSHClientWG3,
 }
+
+
+def subscription_end_aware(sub: SSubscriptionOut) -> datetime | None:
+    """Возвращает дату окончания подписки в таймзоне приложения.
+
+    `api/` отдаёт `end_date` без таймзоны, а сравнивать её приходится с
+    `datetime.now(settings_bot.core.tzinfo)` — наивную дату такое сравнение
+    роняет с `TypeError`.
+
+    Args:
+        sub (SSubscriptionOut): Подписка пользователя.
+
+    Returns
+        datetime | None: Дата окончания с таймзоной, либо `None` у
+            бессрочной подписки.
+
+    """
+    end = sub.end_date
+    if end is not None and end.tzinfo is None:
+        return end.replace(tzinfo=settings_bot.core.tzinfo)
+    return end
 
 
 def ssh_client_factory_for(node: VPNNode) -> type[AsyncSSHClientWG]:
@@ -81,6 +109,7 @@ class VPNService:
         adapter: VPNAPIAdapter,
         user_adapter: UsersAPIAdapter,
         xray_registry: XRayRegistry,
+        remnawave: RemnawaveAdapter | None = None,
     ) -> None:
         """Инициализирует сервис управления VPN-конфигурациями.
 
@@ -88,11 +117,16 @@ class VPNService:
             adapter: Адаптер для взаимодействия с VPN API.
             user_adapter: Адаптер для работы с пользователями.
             xray_registry: Реестр XRay-адаптеров.
+            remnawave: Адаптер панели Remnawave. `None`, если интеграция
+                не включена — выдача Remnawave-подписки в этом случае
+                недоступна (`generate_remnawave_subscription` поднимет
+                `AppError`), а кнопка в клавиатуре не появляется.
 
         """
         self.api_adapter = adapter
         self.user_adapter = user_adapter
         self.xray_registry = xray_registry
+        self.remnawave = remnawave
 
     async def _limit_and_user_inf(self, tg_user: TGUser) -> SUserOut:
         """Проверяет лимит пользователя и возвращает пользователя из БД.
@@ -134,6 +168,54 @@ class VPNService:
 
         logger.debug("Лимит ок tg_id={}", tg_user.id)
         return user
+
+    # TODO(#426): временный метод на период переезда — убрать/переосмыслить
+    # после вывода 3x-ui/Amnezia-нод.
+    async def _require_active_subscription(
+        self, tg_user: TGUser
+    ) -> tuple[SUserOut, SSubscriptionOut]:
+        """Регистрирует пользователя и требует действующую подписку — БЕЗ лимита слотов.
+
+        Панельная (Remnawave) выдача, в отличие от `_limit_and_user_inf`,
+        НАМЕРЕННО не вызывает `check_limit`: девайс-лимит обеспечивает сама
+        панель через `hwidDeviceLimit` (по HWID), а слотовый учёт в окне
+        миграции только мешал бы — пользователь с уже забитыми 3x-ui/Amnezia-
+        слотами иначе не смог бы перевыпустить Remnawave-ссылку и остался бы
+        на ноде, которую гасим (#373). Поэтому единственный гейт здесь —
+        наличие действующей (активной и не истёкшей) подписки: доступ
+        неоплатившему всё равно не выдаём.
+
+        Args:
+            tg_user: Telegram-пользователь.
+
+        Returns
+            tuple[SUserOut, SSubscriptionOut]: Пользователь из БД и его
+                действующая подписка.
+
+        Raises
+            SubscriptionNotFoundError: Нет активной подписки либо её срок
+                уже истёк.
+
+        """
+        user, _ = await self.user_adapter.register(
+            SUser(
+                telegram_id=tg_user.id,
+                username=tg_user.username,
+                first_name=tg_user.first_name,
+                last_name=tg_user.last_name,
+            )
+        )
+
+        sub = user.current_subscription
+        if sub is None or not sub.is_active:
+            raise SubscriptionNotFoundError(tg_id=tg_user.id)
+
+        now = datetime.now(settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
+        if end is not None and end <= now:
+            raise SubscriptionNotFoundError(tg_id=tg_user.id)
+
+        return user, sub
 
     async def generate_user_config(
         self,
@@ -313,9 +395,7 @@ class VPNService:
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         if end is not None and end <= now:
             # is_active мог устареть (обновляется только планировщиком) —
@@ -361,6 +441,162 @@ class VPNService:
             raise
 
         return sub_url
+
+    def _remnawave_tier(self, tg_id: int, sub: SSubscriptionOut) -> str:
+        """Ключ `tier_map` для выдачи Remnawave с учётом роли пользователя.
+
+        Админы (`settings_bot.core.admin_ids`) получают squad тира `admin`
+        независимо от своей подписки — канареечное тестирование идёт на
+        отдельном наборе squad, а не на боевом тарифе. Для остальных —
+        уровень из подписки (`sub.type`, по умолчанию `standard`).
+
+        Args:
+            tg_id: Telegram ID пользователя (проверяется против `admin_ids`).
+            sub: Действующая подписка пользователя.
+
+        Returns
+            str: Ключ в `[remnawave.tier_map]` — `admin` для админов, иначе
+                значение `sub.type`.
+
+        """
+        if tg_id in settings_bot.core.admin_ids:
+            return "admin"
+        return sub.type or "standard"
+
+    async def generate_remnawave_subscription(self, tg_user: TGUser) -> str:
+        """Создаёт новый Remnawave-конфиг пользователя и сохраняет его в БД.
+
+        Модель: один клик пользователя = один новый юзер на панели = одна
+        строка `VPNConfig` в БД. Повторное нажатие кнопки даёт **новый**
+        subscription URL под новое устройство — переиспользования URL между
+        устройствами нет, лимит HWID на каждом конфиге — `REMNAWAVE_DEVICE_LIMIT`.
+        Слотовый `check_limit` здесь НЕ применяется (в отличие от XRay):
+        девайс-лимит обеспечивает сама панель по HWID, а слотовый учёт в окне
+        миграции мешал бы перевыпуску ссылки — см. `_require_active_subscription`
+        и #373.
+
+        Алгоритм работы:
+            1. Проверяет, что интеграция Remnawave включена.
+            2. Через `_require_active_subscription` регистрирует пользователя и
+               требует действующую подписку (БЕЗ проверки лимита слотов).
+            3. Определяет `sub_type` (`_remnawave_tier`: для `admin_ids` —
+               `admin`, иначе `current_subscription.type`), `expires_at`
+               из `end_date` (`None` → бессрочная).
+            4. Создаёт нового юзера на панели (`add_new_config` → POST).
+            5. Сохраняет VPN-конфиг в БД (backend=remnawave,
+               protocol=remnawave_sub).
+            6. При ошибке записи в БД откатывает юзера на панели
+               (`delete_config`), чтобы не плодить "осиротевших" юзеров
+               Remnawave.
+
+        Args:
+            tg_user: Telegram-пользователь.
+
+        Returns
+            str: Ссылка на Remnawave-подписку (`subscription_url`).
+
+        Raises
+            AppError: Если Remnawave не настроен (`remnawave=None`).
+            SubscriptionNotFoundError: Если у пользователя нет активной
+                подписки или её срок уже истёк.
+            APIClientError: При ошибке сохранения конфигурации в БД
+                (после попытки отката на панели).
+            RemnawaveError: При ошибке работы с панелью Remnawave.
+
+        """
+        if self.remnawave is None:
+            raise AppError("Интеграция Remnawave не настроена")
+
+        logger.info("Генерация Remnawave tg_id={}", tg_user.id)
+
+        user, sub = await self._require_active_subscription(tg_user)
+
+        end = subscription_end_aware(sub)
+
+        sub_type = self._remnawave_tier(tg_user.id, sub)
+
+        logger.debug(
+            "Remnawave tg_id={} sub_type={} device_limit={} до {}",
+            tg_user.id,
+            sub_type,
+            REMNAWAVE_DEVICE_LIMIT,
+            end,
+        )
+
+        async with remnawave_lock:
+            ids, subscription_url = await self.remnawave.add_new_config(
+                tg_id=tg_user.id,
+                expires_at=end,
+                sub_type=sub_type,
+                device_limit=REMNAWAVE_DEVICE_LIMIT,
+            )
+
+        config_ids = ids.get("remnawave", [])
+        if not config_ids:
+            raise RuntimeError("RemnawaveAdapter не вернул идентификатор пользователя")
+
+        file_name = config_ids[0]
+
+        try:
+            await self.api_adapter.add_config(
+                tg_id=user.telegram_id,
+                file_name=file_name,
+                pub_key=subscription_url,
+                node_name=None,
+                backend=VPNBackend.REMNAWAVE,
+                protocol=VPNProtocol.REMNAWAVE_SUB,
+                config_ids=config_ids,
+            )
+        except APIClientError:
+            logger.error(
+                "Ошибка сохранения Remnawave-конфига в БД tg_id={} — откат на панели",
+                tg_user.id,
+            )
+            async with remnawave_lock:
+                for cid in config_ids:
+                    try:
+                        await self.remnawave.delete_config(config_id=cid)
+                    except PanelError as exc:
+                        logger.critical(
+                            "Откат Remnawave-пользователя не удался (остался на "
+                            "панели, удалить вручную) tg_id={} id={}: {}",
+                            tg_user.id,
+                            cid,
+                            exc,
+                        )
+            raise
+
+        return subscription_url
+
+    def _adapter_for(
+        self, cfg: SVPNConfigOut
+    ) -> ThreeXUIAdapter | RemnawaveAdapter | None:
+        """Возвращает адаптер панели для конкретной VPN-конфигурации.
+
+        Выбор идёт по `cfg.backend`:
+            - `REMNAWAVE` → `self.remnawave` (может быть `None`, если
+              интеграция отключена/удалена — вызывающий код должен
+              деградировать до "пропустить этот конфиг");
+            - прочие бэкенды с `node_name` → XRay-адаптер соответствующей
+              ноды (через `xray_registry.get_optional`).
+
+        AmneziaWG сюда не маршрутизируется (управляется по SSH, не
+        через панель) — для него возвращается `None`.
+
+        Args:
+            cfg: VPN-конфиг из БД.
+
+        Returns
+            ThreeXUIAdapter | RemnawaveAdapter | None: Адаптер панели,
+                либо `None`, если бэкенд не управляется через панель или
+                соответствующая нода/интеграция недоступна.
+
+        """
+        if cfg.backend == VPNBackend.REMNAWAVE:
+            return self.remnawave
+        if cfg.node_name is None:
+            return None
+        return self.xray_registry.get_optional(cfg.node_name)
 
     @staticmethod
     def _group_xray_config_ids(
@@ -427,7 +663,7 @@ class VPNService:
                 XRay-конфигов — это не ошибка.
 
         Raises
-            ThreeXUIError: Если у пользователя есть XRay-конфиги, но продлить
+            PanelError: Если у пользователя есть XRay-конфиги, но продлить
                 их не удалось ни на одной из зарегистрированных нод.
 
         """
@@ -440,9 +676,7 @@ class VPNService:
             return []
 
         now = datetime.now(settings_bot.core.tzinfo)
-        end = sub.end_date
-        if end and end.tzinfo is None:
-            end = end.replace(tzinfo=settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
 
         # `end=None` (бессрочная подписка) и «end уже в прошлом» (срок истёк/
         # истекает сегодня) — разные ситуации, раньше схлопнутые в одну
@@ -495,7 +729,7 @@ class VPNService:
 
         extended: list[str] = []
         pending: set[str] = set()
-        last_error: ThreeXUIError | None = None
+        last_error: PanelError | None = None
 
         async with xray_lock:
             for node_name, ids in by_node.items():
@@ -510,7 +744,7 @@ class VPNService:
                 except ThreeXUIConfigNotFoundError:
                     pending.update(ids)
                     continue
-                except ThreeXUIError as exc:
+                except PanelError as exc:
                     logger.warning(
                         "Ошибка продления XRay-конфигов tg_id={} на {}: {}",
                         user.telegram_id,
@@ -530,7 +764,7 @@ class VPNService:
                     done = await extend_fn(adapter, legacy)
                 except ThreeXUIConfigNotFoundError:
                     continue
-                except ThreeXUIError as exc:
+                except PanelError as exc:
                     logger.warning(
                         "Ошибка продления XRay-конфигов tg_id={} на {}: {}",
                         user.telegram_id,
@@ -557,6 +791,44 @@ class VPNService:
             extended,
         )
         return extended
+
+    async def sync_remnawave_tier(self, user: SUserOut) -> None:
+        """Синхронизирует squad'ы Remnawave-конфигов пользователя с его тарифом.
+
+        Вызывается после оплаты/смены подписки: тариф в БД `api/` уже
+        обновлён, но выданные ранее Remnawave-пользователи на панели
+        остаются в squad'ах того уровня, с которым были созданы — без
+        синхронизации смена тарифа (например, standard -> premium) не
+        открывала бы доступ к новым squad'ам. Если интеграция Remnawave
+        отключена (`self.remnawave is None`) или у пользователя нет
+        подписки — no-op.
+
+        Args:
+            user: Пользователь с уже применённой (продлённой/изменённой)
+                подпиской.
+
+        Raises
+            RemnawaveError: Если `sub.type` не замаплен в `tier_map` на
+                панели — вызывающий код логирует и не поднимает выше, чтобы
+                не откатывать уже прошедшую оплату.
+            PanelError: При ошибке работы с панелью Remnawave — тот же
+                принцип, пробрасывается вызывающему коду для логирования.
+
+        """
+        if self.remnawave is None:
+            return
+
+        sub = user.current_subscription
+        if sub is None:
+            return
+
+        sub_type = self._remnawave_tier(user.telegram_id, sub)
+
+        for cfg in user.vpn_configs:
+            if cfg.backend != VPNBackend.REMNAWAVE:
+                continue
+            for config_id in cfg.config_ids or []:
+                await self.remnawave.set_tier(config_id, sub_type)
 
     async def _delete_from_ssh_nodes(
         self, pub_key: str, file_name: str, node_name: str | None = None
@@ -675,7 +947,7 @@ class VPNService:
                 try:
                     if await adapter.delete_config(config_id=config_id):
                         deleted_any = True
-                except (APIClientError, ThreeXUIError) as e:
+                except (APIClientError, PanelError) as e:
                     logger.warning(
                         "Ошибка удаления config_id={} в {}: {}",
                         config_id,
@@ -697,6 +969,8 @@ class VPNService:
         (Amnezia, по SSH), затем, если не найден — XRay (3x-ui). В обоих
         случаях `config.node_name` (если известен) используется для прямого
         обращения к нужной ноде вместо перебора всех зарегистрированных.
+        Remnawave-конфиг (`backend=remnawave`) удаляется на единственной
+        панели по `config_ids` через `_adapter_for`, без SSH/3x-ui.
 
         Отдельный от `delete_user_config` метод нужен каналу api → bot
         (`bot/internal`): там запись в БД удаляет сам `api/` и только после
@@ -715,6 +989,9 @@ class VPNService:
                 небезопасно.
 
         """
+        if config.backend == VPNBackend.REMNAWAVE:
+            return await self._delete_from_remnawave(config)
+
         deleted = False
         had_error = False
 
@@ -742,6 +1019,100 @@ class VPNService:
             "найден и удалён на ноде" if deleted else "не найден ни на одной ноде",
         )
         return deleted
+
+    async def _delete_from_remnawave(self, config: SVPNConfigOut) -> bool:
+        """Удаляет Remnawave-конфиг на панели по его `config_ids`.
+
+        Remnawave — одна панель, а не перебор нод: адаптер берётся через
+        `_adapter_for`. Если интеграция отключена (`remnawave=None`) —
+        подтвердить удаление на панели нечем, поэтому поднимается
+        `VPNConfigDeletionFailedError`, чтобы не потерять запись в БД.
+
+        Args:
+            config: Remnawave-конфиг (`backend=remnawave`) для удаления.
+
+        Returns
+            bool: True, если пользователь был найден и удалён на панели;
+            False, если его там уже не было (а ошибок связи не случилось).
+
+        Raises
+            VPNConfigDeletionFailedError: Интеграция отключена либо удаление
+                завершилось ошибкой панели — отзыв не подтверждён, запись в
+                БД трогать небезопасно.
+
+        """
+        adapter = self._adapter_for(config)
+        if adapter is None:
+            logger.warning(
+                "Remnawave-конфиг {}, но интеграция отключена — удаление не подтверждено",
+                config.file_name,
+            )
+            raise VPNConfigDeletionFailedError(file_name=config.file_name)
+
+        deleted = False
+        had_error = False
+        async with remnawave_lock:
+            for config_id in config.config_ids or []:
+                try:
+                    if await adapter.delete_config(config_id=config_id):
+                        deleted = True
+                except PanelError as exc:
+                    logger.warning(
+                        "Ошибка удаления Remnawave config_id={}: {}", config_id, exc
+                    )
+                    had_error = True
+
+        if not deleted and had_error:
+            raise VPNConfigDeletionFailedError(file_name=config.file_name)
+        return deleted
+
+    async def extend_user_remnawave_subscription(self, user: SUserOut) -> list[str]:
+        """Продлевает срок действия Remnawave-конфигов пользователя после оплаты.
+
+        Аналог `extend_user_xray_subscription`, но для единственной панели:
+        `expireAt` выданных ранее remnawave-пользователей не продлевается
+        вместе с подпиской в БД сам по себе. Бессрочной подписке (`end=None`)
+        срок снимается целиком (`set_unlimited_config`), иначе проставляется
+        абсолютный момент `end`. no-op при выключенной интеграции, отсутствии
+        активной подписки или remnawave-конфигов — это не ошибка.
+
+        Args:
+            user: Пользователь с уже применённой (продлённой) подпиской —
+                `current_subscription.end_date` задаёт новый `expireAt`.
+
+        Returns
+            list[str]: `config_id`, которые реально были найдены и обновлены.
+
+        Raises
+            PanelError: При ошибке работы с панелью Remnawave.
+
+        """
+        if self.remnawave is None:
+            return []
+
+        sub = user.current_subscription
+        if sub is None or not sub.is_active:
+            return []
+
+        now = datetime.now(settings_bot.core.tzinfo)
+        end = subscription_end_aware(sub)
+
+        if end is not None and end <= now:
+            return []
+
+        config_ids = [
+            config_id
+            for cfg in user.vpn_configs
+            if cfg.backend == VPNBackend.REMNAWAVE and cfg.config_ids
+            for config_id in cfg.config_ids
+        ]
+        if not config_ids:
+            return []
+
+        async with remnawave_lock:
+            if end is None:
+                return await self.remnawave.set_unlimited_config(config_ids)
+            return await self.remnawave.extend_config(config_ids, end)
 
     async def delete_user_config(self, tg_id: int, config: SVPNConfigOut) -> bool:
         """Удаляет конфиг пользователя из внешнего сервиса и из БД.
