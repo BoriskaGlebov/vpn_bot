@@ -94,6 +94,7 @@ subscription_prefix = "sub-45gh45"
 panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
+decommissioned      = true
 enabled             = true
 
 [[vpn.nodes.fr.xray.inbounds]]
@@ -128,6 +129,7 @@ panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
 enabled             = true
+decommissioned      = true
 
 [[vpn.nodes.sof.xray.inbounds]]
 port     = 6443
