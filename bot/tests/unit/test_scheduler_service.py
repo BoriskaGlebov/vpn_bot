@@ -50,6 +50,21 @@ def service():
 
 
 @pytest.fixture
+def live_node(monkeypatch):
+    """Справочник нод отдаёт живую ноду — тест не зависит от app_config*.toml.
+
+    Без подмены `settings_bot.vpn.get_optional` тесты удаления читают
+    реальный конфиг стадии и падают, как только у ноды с тем же именем
+    выставят `decommissioned`/`enabled=false` (#374).
+    """
+    node = MagicMock()
+    node.xray.decommissioned = False
+    node.xray.enabled = True
+    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
+    return node
+
+
+@pytest.fixture
 async def api_client():
     clients = []
 
@@ -291,10 +306,10 @@ async def test_delete_from_ssh_known_node_name_used_directly(
 
 
 @pytest.mark.asyncio
-async def test_fallback_delete_3xui_known_node_name_used_directly(service):
+async def test_fallback_delete_3xui_known_node_name_used_directly(service, live_node):
     """node_name известен и адаптер для него найден — обращаемся только к нему."""
     cfg = MagicMock()
-    cfg.node_name = "sof"
+    cfg.node_name = "node-a"
     cfg.config_ids = ["id1", "id2"]
 
     known_adapter = AsyncMock()
@@ -305,7 +320,7 @@ async def test_fallback_delete_3xui_known_node_name_used_directly(service):
     result = await service._fallback_delete_3xui(cfg)
 
     assert result == DeleteStatus.DELETED
-    service.xray_registry.get_optional.assert_any_call("sof")
+    service.xray_registry.get_optional.assert_any_call("node-a")
     assert known_adapter.delete_config.await_count == 2
 
 
