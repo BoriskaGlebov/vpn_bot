@@ -196,6 +196,7 @@ panel_port          = 5443
 subscription_port   = 2096
 username            = "admin"
 enabled             = true
+decommissioned      = true
 
 [[vpn.nodes.waw.xray.inbounds]]
 port     = 6443
