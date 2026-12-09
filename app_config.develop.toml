@@ -68,7 +68,7 @@ port = 8089
 url = "vpn_bot"
 
 # === VPN SERVERS ===
-# Формат каждой секции: [base] → [xray] → [[xray.inbounds]]
+# Формат каждой секции: [base] → [proxy] (опционально)
 # premium = true  → нода доступна только премиум-пользователям
 # enabled = false → нода скрыта из бота, но остаётся в конфиге
 
@@ -87,28 +87,6 @@ country = "Германия (Франкфурт)"
 enabled = true
 amnezia_enabled = true
 
-[vpn.nodes.de.xray]
-host = "vps01-sub.boris-guard.pro"
-panel_host = "vps01-panel.boris-guard.pro"
-panel_prefix = "panel-45gh65"
-subscription_prefix = "sub-45gh45"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true
-decommissioned      = true
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2054
-name = "🇩🇪 | XHTTP Test"
-protocol = "vless_reality_xhttp"
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2055
-name = "🇩🇪 | TCP Reality Test"
-protocol = "vless_reality_tcp"
-
-
 # ── 🇧🇬  SOF — Болгария (София) │ vps03 │ premium ──────────────────────────
 [vpn.nodes.sof]
 host = "vps03-awg.boris-guard.pro"
@@ -122,27 +100,6 @@ country = "Болгария (София)"
 enabled = true
 amnezia_enabled = true
 premium = true
-
-[vpn.nodes.sof.xray]
-host = "x-ray-boriska.pro"
-panel_host = "vps03-panel.boris-guard.pro"
-panel_prefix = "panel-df06dg"
-subscription_prefix = "sub-dk-34gs"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true
-decommissioned      = true
-
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2054
-name = "🇧🇬 | XHTTP Test"
-protocol = "vless_reality_xhttp"
-
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2055
-name = "🇧🇬 | TCP Reality Test"
-protocol = "vless_reality_tcp"
 
 # ── 🇷🇺  RU — Россия │ vps09 │ dev (бот) ────────────────────────────────
 [vpn.nodes.ru]
