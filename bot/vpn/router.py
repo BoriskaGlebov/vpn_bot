@@ -25,14 +25,14 @@ from bot.users.adapter import UsersAPIAdapter
 from bot.users.enums import MainMenuText
 from bot.users.utils.text_generator import vpn_button_text
 from bot.utils.base_router import BaseRouter
-from bot.vpn.keyboards.inline_kb import xray_url_kb
+from bot.vpn.keyboards.inline_kb import subscription_url_kb
 from bot.vpn.keyboards.markup_kb import premium_locations_kb
 from bot.vpn.services import SSHClientFactory, VPNService, ssh_client_factory_for
 from shared.enums.vpn_enum import VPNBackend
 
 m_vpn = settings_bot.messages.modes.vpn
 m_subscription = settings_bot.messages.modes.subscription
-x_ray_messages = settings_bot.messages.modes.vpn.x_ray
+m_panel_sub = settings_bot.messages.modes.vpn.subscription
 
 
 class LocationFlagMiddleware(BaseMiddleware):
@@ -103,14 +103,8 @@ class VPNRouter(BaseRouter):
                     F.text == vpn_button_text(VPNBackend.AMNEZIA, location),
                     flags={"location": location},
                 )
-            if node.xray_available:
-                self.router.message.register(
-                    self.generate_subscription,
-                    F.text == vpn_button_text(VPNBackend.XRAY, location),
-                    flags={"location": location},
-                )
         self.router.message.register(
-            self.three_x_ui_locations, F.text == MainMenuText.PREMIUM, is_premium
+            self.premium_locations, F.text == MainMenuText.PREMIUM, is_premium
         )
         self.router.message.register(
             self.upgrade_subscription,
@@ -123,13 +117,6 @@ class VPNRouter(BaseRouter):
                 self.router.message.register(
                     self.get_config_amnezia_wg,
                     F.text == vpn_button_text(VPNBackend.AMNEZIA, prem_location),
-                    is_premium,
-                    flags={"location": prem_location},
-                )
-            if node.xray_available:
-                self.router.message.register(
-                    self.generate_subscription,
-                    F.text == vpn_button_text(VPNBackend.XRAY, prem_location),
                     is_premium,
                     flags={"location": prem_location},
                 )
@@ -288,8 +275,8 @@ class VPNRouter(BaseRouter):
 
     @BaseRouter.log_method
     @BaseRouter.require_user
-    async def three_x_ui_locations(self, message: Message, user: TgUser) -> None:
-        """Отправляет список доступных XRay-локаций.
+    async def premium_locations(self, message: Message, user: TgUser) -> None:
+        """Отправляет список доступных премиум-локаций.
 
         Args:
             message (Message): входящее сообщение.
@@ -301,58 +288,8 @@ class VPNRouter(BaseRouter):
         """
         async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
             await message.answer(
-                text=x_ray_messages.intro, reply_markup=premium_locations_kb()
+                text=m_panel_sub.intro, reply_markup=premium_locations_kb()
             )
-
-    @BaseRouter.log_method
-    @BaseRouter.require_user
-    async def generate_subscription(
-        self,
-        message: Message,
-        user: TgUser,
-        state: FSMContext,
-        location: str,
-    ) -> None:
-        """Генерация XRay подписки для пользователя.
-
-        Flow:
-            1. Очистка FSM состояния
-            2. Генерация подписки через VPN сервис
-            3. Отправка пользователю ссылки и инструкции
-
-        Args:
-            message (Message): входящее сообщение.
-            user (TgUser): пользователь Telegram.
-            state (FSMContext): FSM контекст.
-            location: Ключ ноды, под который зарегистрирован сработавший
-                хендлер (см. `_register_handlers` и `LocationFlagMiddleware`) —
-                берётся из флага регистрации напрямую, без разбора текста кнопки.
-
-        Returns
-            None
-
-        """
-        async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-            await state.clear()
-            xray_location = location
-
-            redis_key = f"vpn:config:{user.id}:xray:{xray_location}"
-            if not await self._check_acquired(redis_key, message):
-                return
-
-            try:
-                await message.answer(
-                    x_ray_messages.start_generate, reply_markup=ReplyKeyboardRemove()
-                )
-                url = await self.vpn_service.generate_xray_subscription(
-                    tg_user=user, location=xray_location
-                )
-
-                await message.answer(
-                    text=x_ray_messages.ready_config, reply_markup=xray_url_kb(url=url)
-                )
-            finally:
-                await self.redis.delete(redis_key)
 
     @BaseRouter.log_method
     @BaseRouter.require_user
@@ -392,13 +329,14 @@ class VPNRouter(BaseRouter):
 
             try:
                 await message.answer(
-                    x_ray_messages.start_generate, reply_markup=ReplyKeyboardRemove()
+                    m_panel_sub.start_generate, reply_markup=ReplyKeyboardRemove()
                 )
                 url = await self.vpn_service.generate_remnawave_subscription(
                     tg_user=user
                 )
                 await message.answer(
-                    text=x_ray_messages.ready_config, reply_markup=xray_url_kb(url=url)
+                    text=m_panel_sub.ready_config,
+                    reply_markup=subscription_url_kb(url=url),
                 )
             finally:
                 await self.redis.delete(redis_key)

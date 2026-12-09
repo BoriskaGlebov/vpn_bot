@@ -1,5 +1,4 @@
 import asyncio
-import json
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -359,88 +358,6 @@ class VPNService:
                 mtproto = MTProtoProxy(client=client, port=proxy_info.port)
                 url_proxy = await mtproto.get_proxy_link()
                 return url_proxy
-
-    async def generate_xray_subscription(self, tg_user: TGUser, location: str) -> str:
-        """Создаёт XRay-подписку и сохраняет её в БД.
-
-        Алгоритм работы:
-            1. Проверяет лимит пользователя.
-            2. Определяет оставшееся время действия подписки.
-            3. Создаёт XRay-конфигурации через адаптер локации.
-            4. Сохраняет subscription-данные в БД.
-            5. Выполняет rollback конфигураций при ошибке БД.
-
-        Args:
-            tg_user: Telegram-пользователь.
-            location: Префикс локации для создания подключения.
-
-        Returns
-            str: URL XRay-подписки.
-
-        Raises
-            VPNLimitError: Если превышен лимит конфигураций.
-            SubscriptionNotFoundError: Если у пользователя нет активной подписки.
-            APIClientError: При ошибке сохранения конфигурации в БД.
-            RuntimeError: Если адаптер не вернул subscription ID.
-
-        """
-        logger.info("Генерация XRay tg_id={}", tg_user.id)
-
-        user: SUserOut = await self._limit_and_user_inf(tg_user)
-
-        sub = user.current_subscription
-        if sub is None or not sub.is_active:
-            # 0 дней 3x-ui трактует как "бессрочно" — нельзя допустить, чтобы
-            # пользователь без активной подписки получил такой конфиг.
-            raise SubscriptionNotFoundError(tg_id=tg_user.id)
-
-        now = datetime.now(settings_bot.core.tzinfo)
-        end = subscription_end_aware(sub)
-
-        if end is not None and end <= now:
-            # is_active мог устареть (обновляется только планировщиком) —
-            # если по факту срок уже прошёл, выдавать бессрочный
-            # доступ нельзя, даже если флаг ещё не снят.
-            raise SubscriptionNotFoundError(tg_id=tg_user.id)
-
-        logger.debug("Подписка tg_id={} действует до {}", tg_user.id, end)
-        adapter = self.xray_registry.get(name=location)
-        async with xray_lock:
-            sub_info, sub_url = await adapter.add_new_config(
-                tg_id=tg_user.id,
-                expires_at=end,
-            )
-
-        sub_ids = sub_info.get("sub_ids", [])
-        config_ids = sub_info.get("config_ids", [])
-        protocols = sub_info.get("protocols", [])
-
-        if not sub_ids:
-            raise RuntimeError("sub_ids пуст")
-
-        file_name = sub_ids[0]
-        pub_key = json.dumps(config_ids)
-
-        try:
-            await self.api_adapter.add_config(
-                tg_id=user.telegram_id,
-                file_name=file_name,
-                pub_key=pub_key,
-                node_name=location,
-                backend=VPNBackend.XRAY,
-                protocol=",".join(protocols),
-                config_ids=config_ids,
-            )
-        except APIClientError:
-            logger.error("Ошибка XRay tg_id={} rollback", tg_user.id)
-
-            async with xray_lock:
-                for cid in config_ids:
-                    await adapter.delete_config(config_id=cid)
-
-            raise
-
-        return sub_url
 
     def _remnawave_tier(self, tg_id: int, sub: SSubscriptionOut) -> str:
         """Ключ `tier_map` для выдачи Remnawave с учётом роли пользователя.
