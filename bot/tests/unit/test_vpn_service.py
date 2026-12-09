@@ -916,7 +916,7 @@ async def test_sync_remnawave_tier_multiple_config_ids(mocker):
 
 @pytest.mark.asyncio
 async def test_sync_remnawave_tier_skips_non_remnawave_configs(mocker):
-    """Смешанные конфиги -> set_tier только для remnawave, xray-конфиг пропускается."""
+    """Смешанные конфиги -> set_tier только для remnawave, amnezia-конфиг пропускается."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
     remnawave = mocker.AsyncMock()
@@ -927,7 +927,7 @@ async def test_sync_remnawave_tier_skips_non_remnawave_configs(mocker):
     user.current_subscription = SimpleNamespace(type="premium")
     user.vpn_configs = [
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
-        mocker.Mock(backend=VPNBackend.XRAY, config_ids=["99"]),
+        mocker.Mock(backend=VPNBackend.AMNEZIA, config_ids=["99"]),
     ]
 
     await service.sync_remnawave_tier(user=user)
@@ -1124,7 +1124,7 @@ async def test_extend_user_remnawave_subscription_expired_end_date_is_noop(mocke
 async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_noop(
     mocker,
 ):
-    """Только xray/amnezia-конфиги -> [], без вызовов панели Remnawave."""
+    """Только amnezia-конфиги -> [], без вызовов панели Remnawave."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
     remnawave = mocker.AsyncMock()
@@ -1137,7 +1137,7 @@ async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_
         is_active=True, end_date=end, type="premium"
     )
     user.vpn_configs = [
-        mocker.Mock(backend=VPNBackend.XRAY, config_ids=["99"]),
+        mocker.Mock(backend=VPNBackend.AMNEZIA, config_ids=["99"]),
         mocker.Mock(backend=VPNBackend.AMNEZIA, config_ids=None),
     ]
 

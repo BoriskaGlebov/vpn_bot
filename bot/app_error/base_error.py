@@ -59,9 +59,9 @@ class AppError(Exception):
 class PanelError(AppError):
     """Базовая ошибка при работе с панелью управления VPN-конфигурациями.
 
-    Общий предок для ошибок конкретных панельных бэкендов (3x-ui, в
-    будущем — Remnawave), чтобы сервисный слой мог ловить ошибки панели
-    не зная, с каким конкретно бэкендом она работает.
+    Общий предок для ошибок конкретных панельных бэкендов (сейчас —
+    Remnawave), чтобы сервисный слой мог ловить ошибки панели не зная,
+    с каким конкретно бэкендом она работает.
     """
 
     code: str = "panel_error"
@@ -216,20 +216,6 @@ class VPNNodeNotFoundError(AppError):
             details={"name": name},
         )
         self.name = name
-
-
-class XRayNotConfiguredError(AppError):
-    """Для VPN-ноды не настроен XRay."""
-
-    code = "xray_not_configured"
-    status_code = 503
-
-    def __init__(self, host: str) -> None:
-        super().__init__(
-            message=f"XRay не настроен для {host}",
-            details={"host": host},
-        )
-        self.host = host
 
 
 class ProxyNotConfiguredError(AppError):

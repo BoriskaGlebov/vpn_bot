@@ -33,18 +33,17 @@ from bot.users.services import UserService
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import VPNService
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
-from bot.vpn.utils.x_ray_config import ThreeXUIAdapter, XRayRegistry
 
 
 class Container:
     """DI-контейнер приложения.
 
     Отвечает за создание и связывание зависимостей:
-    API-клиентов, адаптеров, сервисов и инфраструктуры (Redis, XRay).
+    API-клиентов, адаптеров, сервисов и инфраструктуры (Redis, панели VPN).
 
     Архитектура
         APIClient:
-            HTTP-клиент для backend API и XRay-панелей.
+            HTTP-клиент для backend API и панели Remnawave.
 
         Adapters:
             Обёртки над APIClient, инкапсулирующие HTTP-запросы.
@@ -54,9 +53,6 @@ class Container:
 
         Redis:
             Общий RedisClient для кеша и временных данных.
-
-        XRayRegistry:
-            Реестр XRay-нoд, создаётся из settings_bot.vpn.nodes.
 
     Attributes
         redis_manager (RedisClient): подключение к Redis.
@@ -73,8 +69,6 @@ class Container:
         news_adapter (NewsAPIAdapter)
         scheduler_adapter (SchedulerAPIAdapter)
 
-        _xray_clients (list[APIClient]): HTTP-клиенты XRay (для shutdown).
-        xray_adapters (XRayRegistry): реестр VPN/XRay нод.
         remnawave (RemnawaveAdapter | None): адаптер панели Remnawave.
             `None`, если секция `[remnawave]` отсутствует в конфиге либо
             `settings_bot.remnawave.enabled=False`.
@@ -107,9 +101,6 @@ class Container:
 
     Notes
         - Конфигурация берётся из settings_bot (api, redis, vpn).
-        - XRayRegistry инициализируется из settings_bot.vpn.nodes.
-        - Каждый XRay node имеет собственный APIClient.
-        - Все XRay APIClient закрываются в shutdown().
         - Redis подключается в init().
 
         Контейнер не содержит бизнес-логики и не выбирает VPN-ноды —
@@ -131,8 +122,6 @@ class Container:
     vpn_adapter: VPNAPIAdapter
     news_adapter: NewsAPIAdapter
     scheduler_adapter: SchedulerAPIAdapter
-    _xray_clients: list[APIClient]
-    xray_adapters: XRayRegistry
     remnawave: RemnawaveAdapter | None
     _remnawave_client: APIClient | None
 
@@ -193,38 +182,7 @@ class Container:
         self.vpn_adapter = VPNAPIAdapter(client=self.api_client)
         self.news_adapter = NewsAPIAdapter(client=self.api_client)
         self.scheduler_adapter = SchedulerAPIAdapter(client=self.api_client)
-        # 3. XRAY REGISTRY
-        xray_adapters: dict[str, ThreeXUIAdapter] = {}
-        xray_clients: list[APIClient] = []
-        for name, node in settings_bot.vpn.nodes.items():
-            if not node.enabled or not node.xray_available:
-                continue
-
-            xray = node.require_xray()
-
-            client = APIClient(
-                base_url=xray.url_panel,  # type: ignore[arg-type]
-                port=xray.panel_port,
-                scheme="https",
-            )
-            xray_clients.append(client)
-
-            xray_adapters[name] = ThreeXUIAdapter(
-                api_client=client,
-                prefix=xray.panel_prefix,
-                correct_inbounds=xray.inbounds,
-                username=xray.username.get_secret_value(),
-                password=xray.password.get_secret_value(),
-                host=xray.host,
-                sub_port=xray.subscription_port,
-                sub_prefix=xray.subscription_prefix,
-                location_prefix=node.location_prefix,
-            )
-
-        self._xray_clients = xray_clients
-        self.xray_adapters = XRayRegistry(xray_adapters)
-
-        # 4. REMNAWAVE
+        # 3. REMNAWAVE
         # Секция `[remnawave]` опциональна. Если её нет или `enabled=false` —
         # адаптер не создаётся, зависимые сервисы получают `None` и просто
         # не предлагают пользователю соответствующий сценарий.
@@ -303,7 +261,5 @@ class Container:
         """Асинхронно завершает работу сервисов."""
         await self.redis_manager.disconnect()
         await self.api_client.close()
-        for client in self._xray_clients:
-            await client.close()
         if self._remnawave_client is not None:
             await self._remnawave_client.close()

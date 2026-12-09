@@ -1,9 +1,8 @@
-import json
 import tempfile
 from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 from aiogram import Bot, Dispatcher
@@ -13,7 +12,6 @@ from aiogram.fsm.storage.redis import RedisStorage
 from box import Box
 from loguru import logger
 from pydantic import (
-    BaseModel,
     Field,
     SecretStr,
     computed_field,
@@ -22,38 +20,15 @@ from pydantic import (
 )
 from pydantic_settings import SettingsConfigDict
 
-from bot.app_error.base_error import (
-    ProxyNotConfiguredError,
-    VPNNodeNotFoundError,
-    XRayNotConfiguredError,
-)
+from bot.app_error.base_error import ProxyNotConfiguredError, VPNNodeNotFoundError
 from shared.config.app_config import SettingsApp, SettingsCommon, load_toml_config
 from shared.config.db_config import RedisSettings
 from shared.config.logger_config import LoggerConfig
-from shared.enums.vpn_enum import VPNProtocol
 from shared.vpn.locations import NodeDisplay
 
 __all__ = ["logger", "settings_bot", "bot", "dp"]
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-
-
-class SInbound(BaseModel):
-    """Модель inbound-конфигурации XRay.
-
-    Attributes
-        port (int): Порт, на котором слушает inbound.
-        name (str): Человекочитаемое имя inbound (например, с флагом страны).
-        protocol (VPNProtocol): Протокол/вариант подключения этого inbound
-            (`vless_reality_tcp`/`vless_reality_xhttp`). Явное поле конфигурации,
-            а не вывод из `name` по подстроке — переименование inbound в панели
-            не должно влиять на то, какой `flow` выдаётся клиенту.
-
-    """
-
-    port: int
-    name: str
-    protocol: VPNProtocol
 
 
 class BotSettings(SettingsCommon):
@@ -165,89 +140,13 @@ class ProxySettings(SettingsCommon):
     port: int = 443
 
 
-class XRaySettings(SettingsCommon):
-    """Настройки XRay (3x-ui панель и подписки).
-
-    Attributes
-        host (str): Домен XRay (используется как домен для subscription-ссылок).
-        panel_host (str | None): Отдельный домен панели, если он не укладывается
-            в схему "panel.{host}" (например, домен панели и домен подписки —
-            независимые поддомены). Если не задан, используется "panel.{host}".
-        panel_prefix (str): Префикс панели управления.
-        subscription_prefix (str): Префикс подписок.
-        panel_port (int): Порт панели.
-        subscription_port (int): Порт подписок.
-        username (SecretStr): Логин панели.
-        password (SecretStr): Пароль панели.
-        inbounds (list[SInbound]): Список inbound-конфигураций.
-        decommissioned (bool): Панель 3x-ui ноды выведена из эксплуатации. При
-            `True` адаптер не создаётся, кнопка скрыта, планировщик чистит её
-            конфиги из БД без обращения к панели.
-
-    Properties
-        url_panel (str): Домен панели (panel_host, либо "panel.{host}" по умолчанию).
-
-    """
-
-    host: str = "undefined"
-    enabled: bool = True
-    decommissioned: bool = False
-    panel_host: str | None = None
-    panel_prefix: str = "undefined"
-    subscription_prefix: str = "undefined"
-
-    panel_port: int = 0
-    subscription_port: int = 0
-
-    username: SecretStr
-    password: SecretStr
-
-    inbounds: list[SInbound] = Field(default_factory=list)
-
-    @computed_field
-    def url_panel(self) -> str:
-        """Возвращает домен панели XRay.
-
-        Returns
-            str: `panel_host`, если задан явно, иначе "panel.{host}".
-
-        """
-        return self.panel_host or f"panel.{self.host}"
-
-    @field_validator("inbounds", mode="before")
-    @classmethod
-    def parse_inbounds(cls, v: Any) -> list[SInbound]:
-        """Парсит inbound-конфигурации.
-
-        Args:
-            v (Any): JSON-строка или список словарей.
-
-        Returns
-            list[SInbound]: Список inbound-объектов.
-
-        Raises
-            ValueError: Если JSON некорректен.
-
-        """
-        if isinstance(v, str):
-            try:
-                data = json.loads(v)
-            except json.JSONDecodeError as e:
-                raise ValueError("INBOUNDS должен быть валидным JSON") from e
-            return [SInbound(**item) for item in data]
-
-        return v
-
-    model_config = SettingsConfigDict(env_prefix="SOF_X_RAY_")
-
-
 class VPNNode(SettingsCommon):
     """Конфигурация VPN-ноды.
 
     Attributes
         enabled (bool): Нода включена. При `False` исключается из
-            `standard_nodes()`/`premium_nodes()` и из XRayRegistry — нода
-            присутствует в `nodes`, доступна через `get()`/`get_optional()`,
+            `standard_nodes()`/`premium_nodes()` — нода присутствует
+            в `nodes`, доступна через `get()`/`get_optional()`,
             но не показывается пользователям. По умолчанию `True`.
         amnezia_enabled (bool): Протокол Amnezia доступен для этой ноды.
             При `False` кнопка Amnezia не добавляется в клавиатуру и хендлер
@@ -275,7 +174,6 @@ class VPNNode(SettingsCommon):
             добавление новой ноды в конфиг автоматически делает её доступной
             без правок кода (см. `VPNRegistry.standard_nodes`/`.premium_nodes`).
         proxy (ProxySettings | None): Настройки прокси.
-        xray (XRaySettings | None): Настройки XRay.
 
     """
 
@@ -292,21 +190,6 @@ class VPNNode(SettingsCommon):
     country: str = ""
     premium: bool = False
     proxy: ProxySettings | None = None
-    xray: XRaySettings | None = None
-
-    def require_xray(self) -> XRaySettings:
-        """Гарантирует наличие XRay-конфигурации.
-
-        Returns
-            XRaySettings: Настройки XRay.
-
-        Raises
-            XRayNotConfiguredError: Если XRay не настроен.
-
-        """
-        if self.xray is None:
-            raise XRayNotConfiguredError(self.host)
-        return self.xray
 
     def require_proxy(self) -> ProxySettings:
         """Гарантирует наличие Proxy-конфигурации.
@@ -329,13 +212,6 @@ class VPNNode(SettingsCommon):
             flag=self.flag,
             country=self.country,
             location_prefix=self.location_prefix,
-        )
-
-    @property
-    def xray_available(self) -> bool:
-        """Xray сконфигурирован, включён и не выведен из эксплуатации."""
-        return (
-            self.xray is not None and self.xray.enabled and not self.xray.decommissioned
         )
 
     @property
@@ -453,17 +329,16 @@ class VPNRegistry(SettingsCommon):
         return self
 
     @model_validator(mode="after")
-    def _warn_enabled_node_no_protocols(self) -> "VPNRegistry":
-        """Предупреждает, если нода включена, но оба протокола выключены."""
+    def _warn_enabled_node_without_protocol(self) -> "VPNRegistry":
+        """Предупреждает, если нода включена, но её протокол выключен."""
         import warnings
 
         for name, node in self.nodes.items():
-            if node.enabled and not node.amnezia_available and not node.xray_available:
+            if node.enabled and not node.amnezia_available:
                 warnings.warn(
-                    f"VPN-нода '{name}' включена (enabled=true), но оба протокола "
-                    f"недоступны (amnezia_enabled={node.amnezia_enabled}, "
-                    f"xray={'не сконфигурирован' if node.xray is None else f'enabled={node.xray.enabled}'}) "
-                    f"— нода будет видна в списке, но кнопки не появятся.",
+                    f"VPN-нода '{name}' включена (enabled=true), но протокол "
+                    f"недоступен (amnezia_enabled=false) — нода будет видна "
+                    f"в списке, но кнопки не появятся.",
                     stacklevel=2,
                 )
         return self

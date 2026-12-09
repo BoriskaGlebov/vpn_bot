@@ -308,7 +308,7 @@ async def test_get_subscription_info_remnawave_config_shows_backend_label(mocker
 
 @pytest.mark.asyncio
 async def test_get_subscription_info_non_remnawave_config_shows_node_location(mocker):
-    """Конфиг с backend="xray" и реальной нодой -> локация рендерится как раньше
+    """Конфиг с backend="amnezia" и реальной нодой -> локация рендерится как раньше
     (через format_vpn_location), а не фирменной подписью бэкенда (#425).
     """
     api_adapter = mocker.AsyncMock()
@@ -326,7 +326,7 @@ async def test_get_subscription_info_non_remnawave_config_shows_node_location(mo
                 file_name="conf1",
                 node_name="sof",
                 created_at=datetime(2026, 1, 1),
-                backend="xray",
+                backend="amnezia",
             ),
         ],
         end_date=datetime(2026, 1, 1),

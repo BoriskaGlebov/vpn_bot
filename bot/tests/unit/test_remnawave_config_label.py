@@ -42,13 +42,13 @@ def test_format_config_location_remnawave_ignores_node_and_short():
 
 def test_format_config_location_non_remnawave_delegates_to_format_vpn_location():
     """Прочие бэкенды -> метка как у format_vpn_location(node_name)."""
-    assert format_config_location("xray", "sof") == format_vpn_location("sof")
+    assert format_config_location("amnezia", "sof") == format_vpn_location("sof")
     assert format_config_location(None, None) == format_vpn_location(None)
 
 
 def test_format_config_location_passes_short_flag():
     """short прокидывается в format_vpn_location для не-remnawave."""
-    assert format_config_location("xray", "sof", short=True) == format_vpn_location(
+    assert format_config_location("amnezia", "sof", short=True) == format_vpn_location(
         "sof", short=True
     )
 
@@ -66,7 +66,7 @@ def test_my_configs_kb_remnawave_button_shows_backend_label():
 
 def test_my_configs_kb_non_remnawave_button_shows_location():
     """Кнопка не-remnawave конфига -> локация по ноде, без «🚀 VPN Pro»."""
-    kb = my_configs_kb([_config(backend="xray", node_name="sof")])
+    kb = my_configs_kb([_config(backend="amnezia", node_name="sof")])
     text = _flatten(kb)[0].text
     assert "🚀 VPN Pro" not in text
     assert format_vpn_location("sof", short=True) in text
