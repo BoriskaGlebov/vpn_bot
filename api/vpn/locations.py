@@ -22,6 +22,7 @@ NODE_FLAGS: dict[str, str] = {
     "fi": "🇫🇮",
     "dk": "🇩🇰",
     "sto": "🇸🇪",
+    "ru": "🇷🇺",
 }
 
 

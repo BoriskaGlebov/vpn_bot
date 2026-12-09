@@ -95,6 +95,7 @@ panel_port = 5443
 subscription_port = 2096
 username = "admin"
 enabled = true
+decommissioned      = true
 
 [[vpn.nodes.de.xray.inbounds]]
 port = 2054
@@ -129,6 +130,7 @@ panel_port = 5443
 subscription_port = 2096
 username = "admin"
 enabled = true
+decommissioned      = true
 
 [[vpn.nodes.sof.xray.inbounds]]
 port = 2054
@@ -139,6 +141,21 @@ protocol = "vless_reality_xhttp"
 port = 2055
 name = "🇧🇬 | TCP Reality Test"
 protocol = "vless_reality_tcp"
+
+# ── 🇷🇺  RU — Россия │ vps09 │ dev (бот) ────────────────────────────────
+[vpn.nodes.ru]
+host = "vps09-awg.boris-guard.pro"
+username = "boris09"
+#container_old    = "amnezia-awg"
+container = "amnezia-awg2"
+protocol_version = "v3"
+use_local = false
+location_prefix = "RU"
+flag = "🇷🇺"
+enabled = true
+amnezia_enabled = true
+
+
 
 # === REMNAWAVE ===
 [remnawave]

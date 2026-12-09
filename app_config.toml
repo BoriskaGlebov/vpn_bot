@@ -74,7 +74,7 @@ url = "vpn_bot"
 # ── 🇫🇷  FR — Франция │ vps02 │ DISABLED ──────────────────────────────────
 # Бот переехал на vps-05; нода остаётся для ssh-доступа к серверу
 [vpn.nodes.fr]
-host             = "vps02.boris-guard.pro"
+host             = "vps02-awg.boris-guard.pro"
 username         = "boris02"
 #container_old    = "amnezia-awg"
 container        = "amnezia-awg2"
@@ -143,7 +143,7 @@ protocol = "vless_reality_tcp"
 
 # ── 🇸🇪  STO — Швеция (Стокгольм) │ vps06 │ standard ──────────────────────
 [vpn.nodes.sto]
-host             = "vps06.boris-guard.pro"
+host             = "vps06-awg.boris-guard.pro"
 username         = "boris06"
 container        = "amnezia-awg2"
 protocol_version = "v3"
