@@ -1,6 +1,6 @@
 <p align="center">
   <h1 align="center">VPN Boriska Bot</h1>
-  <p align="center">Telegram-бот + внутренний HTTP API для продажи и управления VPN-доступом (Amnezia/WireGuard, XRay/3x-ui и Remnawave), подписками, рефералами и MTProto-прокси.</p>
+  <p align="center">Telegram-бот + внутренний HTTP API для продажи и управления VPN-доступом (Amnezia/WireGuard и Remnawave), подписками, рефералами и MTProto-прокси.</p>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 Проект решает три связанные задачи одним репозиторием:
 
-- **Продажа VPN-доступа** через Telegram — выдача конфигов Amnezia/WireGuard, XRay и подписок Remnawave, лимиты на пользователя, несколько VPN-нод/локаций.
+- **Продажа VPN-доступа** через Telegram — выдача конфигов Amnezia/WireGuard и подписок Remnawave, лимиты на пользователя, несколько VPN-нод/локаций.
 - **Подписки и монетизация** — тарифы (стандарт/премиум/founder), триал-период, оплата картой через платёжный шлюз (Platega) или вручную администратором, реферальная программа с бонусами.
 - **MTProto-прокси** (telemt) как дополнительный продукт для тех же пользователей.
 
@@ -80,7 +80,7 @@ Composition root бота — `bot/core/container.py` (`Container`): здесь 
 - **Redis** — кэш, блокировки, хранение временных сообщений/состояний
 - **SQLAdmin** — админ-панель поверх `api/`
 - **APScheduler** — плановая проверка подписок (истечение, удаление конфигов)
-- **httpx** — HTTP-клиент для вызовов `bot/` → `api/` и к внешним панелям (3x-ui, платёжный шлюз)
+- **httpx** — HTTP-клиент для вызовов `bot/` → `api/` и к внешним сервисам (панель Remnawave, платёжный шлюз)
 - **loguru** — логирование
 - **pytest / pytest-asyncio / pytest-cov** — тесты и покрытие
 - **black, isort, ruff, mypy, pydocstyle, pre-commit** — статический анализ и стиль кода
@@ -93,7 +93,7 @@ vpn_bot/
 ├── bot/                  # Telegram-бот + FastAPI (webhook/polling)
 │   ├── payment/          # Провайдеры оплаты (Platega), вебхук платежей
 │   ├── subscription/     # Подписки, тарифы
-│   ├── vpn/               # Amnezia/WireGuard + XRay/3x-ui + Remnawave интеграции
+│   ├── vpn/               # Amnezia/WireGuard + Remnawave интеграции
 │   ├── referrals/         # Реферальная программа
 │   ├── scheduler/         # Ежедневная проверка подписок (cron)
 │   ├── admin/, users/, news/, help/, ...
@@ -175,7 +175,6 @@ python api/main.py      # http://localhost:8089/api/docs
 | Stage | `STAGE` | `prod` → `app_config.toml`; любое другое значение (`develop`, `local` и т.д.) → `app_config.develop.toml`. `app_config.local.toml` мёрджится поверх выбранного файла независимо от `STAGE` |
 | Core / Bot | `BOT_TOKEN` | Токен Telegram-бота |
 | Telemt | `TELEMT_SECRET_HELLO` | Секрет MTProto-прокси |
-| XRay | `SOF_X_RAY_USERNAME`, `SOF_X_RAY_PASSWORD` | Учётные данные панели 3x-ui (нода `sof`) |
 | Remnawave | `REMNAWAVE_TOKEN` | Bearer-токен панели Remnawave (хост/порт/squads/`tier_map` — в `app_config*.toml`, `[remnawave]`; обязателен при `[remnawave] enabled=true`) |
 | Remnawave | `REMNAWAVE_EXTRA_HEADERS` | Доп. заголовки к запросам панели (JSON-объект) — байпас forward-auth reverse-proxy перед панелью (TinyAuth). Необязательно; значение — валидный JSON (**пустая строка ломает старт** — если не нужен, не задавай переменную или `{}`) |
 | Database | `DB_PASSWORD` | Пароль PostgreSQL (хост/порт/юзер/имя БД — в `app_config*.toml`, `[db]`) |
@@ -267,19 +266,6 @@ prefix = "proxy-example"
 container = "telemt"
 port = 443
 
-[vpn.nodes.<name>.xray]           # опционально — XRay/3x-ui панель на этой ноде
-host = "vpn.example.com"
-panel_prefix = "panel-xxxxx"
-subscription_prefix = "sub-xxxxx"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true                    # false — панель временно недоступна: адаптер не создаётся,
-                                  # кнопка скрыта, но конфиги на ней планировщик НЕ чистит
-decommissioned = false            # true — панель погашена навсегда: планировщик удаляет её
-                                  # конфиги из БД, не обращаясь к панели
-# + [[vpn.nodes.<name>.xray.inbounds]] — список { port, name } на ноду
-
 [vpn.legacy_nodes.<name>]         # нода выведена из эксплуатации: доступов нет, секция
 location_prefix = "XX"            # [vpn.nodes.<name>] удалена, но в БД остались VPNConfig
 flag = "🏳️"                       # с её node_name — админке нужно показать их страну.
@@ -341,13 +327,12 @@ normalize = true
    только там, куда её добавили.
 2. Заполнить отображение: `location_prefix`, `flag`, `country`. Без них падает
    `api/tests/unit/test_vpn_locations_config.py` — это и есть напоминание.
-3. Если на ноде есть панель 3x-ui или MTProto-прокси — добавить `[vpn.nodes.<name>.xray]`
-   (+ `[[...xray.inbounds]]`) и `[vpn.nodes.<name>.proxy]`.
+3. Если на ноде поднят MTProto-прокси — добавить `[vpn.nodes.<name>.proxy]`.
 4. Если ключ ноды лежал в `[vpn.legacy_nodes]` — убрать его оттуда: страна не должна
    задаваться дважды, пересечение секций тоже проверяется тестом.
 
-Код править не нужно: `standard_nodes()`/`premium_nodes()`, `XRayRegistry` и отображение
-локации собираются из конфига.
+Код править не нужно: `standard_nodes()`/`premium_nodes()` и отображение локации
+собираются из конфига.
 
 **Вывести ноду из эксплуатации:** перенести ключ из `[vpn.nodes.<name>]` в
 `[vpn.legacy_nodes.<name>]`, оставив только `location_prefix`, `flag`, `country`. Выданные
@@ -428,7 +413,7 @@ make ci-checks        # весь набор проверок + тесты одн
 1. `bot/subscription/` создаёт транзакцию (`api/payment`) и получает от Platega ссылку на оплату.
 2. Platega шлёт результат на `POST /payment-webhook` (`bot/payment/router.py`) — подпись проверяется по заголовкам `X-MerchantId`/`X-Secret` (`PlategaProvider.verify_webhook`, сравнение constant-time).
 3. `PaymentWebhookService` разбирает событие и вызывает подтверждение/отмену на `api/` (эндпоинты `api/payment/router.py` под `POST /payment/transaction/webhook/{confirm,cancel}` — защищены отдельным заголовком `X-Internal-Secret`, так как у вебхука нет Telegram-контекста пользователя).
-4. При успехе продлевается подписка в БД, XRay-конфиги на всех панелях 3x-ui и Remnawave-конфиги на панели (срок `expireAt` + squad'ы под новый тариф), начисляется реферальный бонус приглашавшему (если применимо). Ошибка панели не откатывает прошедшую оплату — только логируется.
+4. При успехе продлевается подписка в БД и Remnawave-конфиги на панели (срок `expireAt` + squad'ы под новый тариф), начисляется реферальный бонус приглашавшему (если применимо). Ошибка панели не откатывает прошедшую оплату — только логируется.
 
 Подтверждение администратором вручную (перевод не через платёжный шлюз) идёт отдельным путём — `POST /payment/transaction/admin/confirm`.
 

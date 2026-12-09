@@ -111,7 +111,7 @@ def test_format_protocol_single_value_uses_human_label():
 
 
 def test_format_protocol_multiple_values_are_comma_separated():
-    """XRay-подписка хранит несколько inbound-протоколов через запятую."""
+    """Подписка панели хранит несколько протоколов через запятую."""
     config = make_config(protocol="vless_reality_tcp,vless_reality_xhttp")
     assert (
         format_protocol(config, "protocol") == "VLESS Reality TCP, VLESS Reality XHTTP"

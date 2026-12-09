@@ -162,7 +162,7 @@ class VPNService:
         return user
 
     # TODO(#426): временный метод на период переезда — убрать/переосмыслить
-    # после вывода 3x-ui/Amnezia-нод.
+    # после вывода Amnezia-нод.
     async def _require_active_subscription(
         self, tg_user: TGUser
     ) -> tuple[SUserOut, SSubscriptionOut]:
@@ -171,7 +171,7 @@ class VPNService:
         Панельная (Remnawave) выдача, в отличие от `_limit_and_user_inf`,
         НАМЕРЕННО не вызывает `check_limit`: девайс-лимит обеспечивает сама
         панель через `hwidDeviceLimit` (по HWID), а слотовый учёт в окне
-        миграции только мешал бы — пользователь с уже забитыми 3x-ui/Amnezia-
+        миграции только мешал бы — пользователь с уже забитыми Amnezia-
         слотами иначе не смог бы перевыпустить Remnawave-ссылку и остался бы
         на ноде, которую гасим (#373). Поэтому единственный гейт здесь —
         наличие действующей (активной и не истёкшей) подписки: доступ
@@ -380,7 +380,7 @@ class VPNService:
         строка `VPNConfig` в БД. Повторное нажатие кнопки даёт **новый**
         subscription URL под новое устройство — переиспользования URL между
         устройствами нет, лимит HWID на каждом конфиге — `REMNAWAVE_DEVICE_LIMIT`.
-        Слотовый `check_limit` здесь НЕ применяется (в отличие от XRay):
+        Слотовый `check_limit` здесь НЕ применяется (в отличие от Amnezia):
         девайс-лимит обеспечивает сама панель по HWID, а слотовый учёт в окне
         миграции мешал бы перевыпуску ссылки — см. `_require_active_subscription`
         и #373.
@@ -705,7 +705,7 @@ class VPNService:
     async def extend_user_remnawave_subscription(self, user: SUserOut) -> list[str]:
         """Продлевает срок действия Remnawave-конфигов пользователя после оплаты.
 
-        Аналог `extend_user_xray_subscription`, но для единственной панели:
+        Продление на единственной панели:
         `expireAt` выданных ранее remnawave-пользователей не продлевается
         вместе с подпиской в БД сам по себе. Бессрочной подписке (`end=None`)
         срок снимается целиком (`set_unlimited_config`), иначе проставляется

@@ -130,10 +130,10 @@ class SVPNConfigOut(BaseModel):
     file_name: str = Field(..., description="Имя файла/конфига")
     pub_key: str = Field(..., description="Публичный ключ")
     node_name: str | None = Field(None, description="Имя ноды/локации")
-    backend: str | None = Field(None, description='Бэкенд ("amnezia" | "xray")')
+    backend: str | None = Field(None, description='Бэкенд ("amnezia" | "remnawave")')
     protocol: str | None = Field(None, description="Протокол/версия внутри бэкенда")
     config_ids: list[str] | None = Field(
-        None, description="Для XRay — uuid клиентов на панели"
+        None, description="Для панельных бэкендов — идентификаторы на панели"
     )
     created_at: datetime = Field(..., description="Дата и время создания конфига")
     status: str | None = Field(

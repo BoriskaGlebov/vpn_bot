@@ -88,7 +88,6 @@ jobs:
           ACCESS_KEY: "test-access-key"
           SECRET_KEY: "test-secret-key"
           SKIP_AI_INIT: ${{ vars.SKIP_AI_INIT }}
-          SOF_X_RAY_PASSWORD: ${{ vars.SOF_X_RAY_PASSWORD }}
           REMNAWAVE_TOKEN: "test-remnawave-token"
           MERCHANT_ID: "test-merchant-id"
           API_KEY: "test-api-key"
@@ -130,7 +129,6 @@ jobs:
           ACCESS_KEY: "test-access-key"
           SECRET_KEY: "test-secret-key"
           SKIP_AI_INIT: ${{ vars.SKIP_AI_INIT }}
-          SOF_X_RAY_PASSWORD: ${{ vars.SOF_X_RAY_PASSWORD }}
           REMNAWAVE_TOKEN: "test-remnawave-token"
           MERCHANT_ID: "test-merchant-id"
           API_KEY: "test-api-key"
@@ -239,10 +237,6 @@ jobs:
           SESSION_SECRET=${{ secrets.SESSION_SECRET }}
           INTERNAL_API_SECRET=${{ secrets.INTERNAL_API_SECRET }}
           BOT_INTERNAL_API_KEY=${{ secrets.BOT_INTERNAL_API_KEY }}
-
-          # ==X-RAY ==
-
-          SOF_X_RAY_PASSWORD=${{ secrets.SOF_X_RAY_PASSWORD }}
 
           # == REMNAWAVE ==
 
@@ -425,10 +419,6 @@ jobs:
           SESSION_SECRET=${{ secrets.SESSION_SECRET }}
           INTERNAL_API_SECRET=${{ secrets.INTERNAL_API_SECRET }}
           BOT_INTERNAL_API_KEY=${{ secrets.BOT_INTERNAL_API_KEY }}
-          # ==X-RAY ==
-
-          SOF_X_RAY_PASSWORD=${{ secrets.SOF_X_RAY_PASSWORD }}
-
           # == REMNAWAVE ==
 
           REMNAWAVE_TOKEN=${{ secrets.REMNAWAVE_TOKEN }}

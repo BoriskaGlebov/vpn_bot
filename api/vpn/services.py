@@ -77,9 +77,9 @@ class VPNService:
             file_name (str): Название файла конфигурации.
             pub_key (str): Публичный ключ пользователя.
             node_name (str | None): Имя ноды/локации.
-            backend (str | None): Бэкенд конфига ("amnezia" | "xray").
+            backend (str | None): Бэкенд конфига ("amnezia" | "remnawave").
             protocol (str | None): Конкретный протокол/версия внутри бэкенда.
-            config_ids (list[str] | None): Для XRay — uuid клиентов на панели.
+            config_ids (list[str] | None): Идентификаторы на панели.
 
         Raises
             UserNotFoundError: Если пользователь не найден.

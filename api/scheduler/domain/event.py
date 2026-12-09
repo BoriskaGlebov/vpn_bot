@@ -104,8 +104,8 @@ class DeletedVPNConfig:
         file_name: Имя файла конфигурации.
         pub_key: Публичный ключ конфигурации.
         node_name: Имя ноды/локации, если известно.
-        backend: Бэкенд конфига ("amnezia" | "xray"), если известен.
-        config_ids: Для XRay — uuid клиентов на панели, если известны.
+        backend: Бэкенд конфига ("amnezia" | "remnawave"), если известен.
+        config_ids: Идентификаторы на панели, если известны.
 
     """
 

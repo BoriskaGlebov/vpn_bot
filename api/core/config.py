@@ -62,7 +62,7 @@ class SettingsAPI(SettingsCommon):
 
     Attributes
         core (SettingsApp):
-            Основные настройки приложения (бизнес-логика, бот, XRay, прокси и т.д.).
+            Основные настройки приложения (бизнес-логика, бот, прокси и т.д.).
 
         db (PostgresSettings):
             Конфигурация подключения к PostgreSQL базе данных.

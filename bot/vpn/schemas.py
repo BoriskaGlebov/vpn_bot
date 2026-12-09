@@ -13,9 +13,10 @@ class SVPNCreateRequest(BaseModel):
         node_name (str | None): Имя ноды/локации (ключ в settings_bot.vpn.nodes).
         backend (VPNBackend | None): Бэкенд конфига.
         protocol (str | None): Протокол/версия внутри бэкенда — одно или
-            несколько значений `VPNProtocol` через запятую (у XRay-подписки
-            это несколько inbound сразу).
-        config_ids (list[str] | None): Для XRay — uuid клиентов на панели.
+            несколько значений `VPNProtocol` через запятую (у подписки
+            панели это несколько протоколов сразу).
+        config_ids (list[str] | None): Для панельных бэкендов —
+            идентификаторы на панели.
 
     """
 

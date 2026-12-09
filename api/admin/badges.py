@@ -48,7 +48,7 @@ VPN_BACKEND_LABELS = {
 }
 
 # protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py), для
-# XRay-подписки — несколько значений через запятую, см. VPNConfig.protocol.
+# У подписки панели — несколько значений через запятую, см. VPNConfig.protocol.
 VPN_PROTOCOL_LABELS = {
     "wg_v1": "WireGuard v1",
     "wg_v2": "WireGuard v2",

@@ -153,7 +153,7 @@ async def test_add_config_remnawave_skips_limit_when_over(session, monkeypatch, 
 
     Девайс-лимит для Remnawave обеспечивает панель (hwidDeviceLimit), а слотовый
     учёт считает все бэкенды вперемешку и в окне миграции блокировал бы перевыпуск
-    ссылки у пользователя со старыми 3x-ui/Amnezia-конфигами. Проверка активной
+    ссылки у пользователя со старыми Amnezia-конфигами. Проверка активной
     подписки при этом сохраняется (её делает get_limit_status выше по коду).
     """
     monkeypatch.setattr("api.vpn.dao.DEVICE_LIMITS", {"pro": 1})

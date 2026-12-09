@@ -78,7 +78,7 @@ def format_node_name(obj: VPNConfig, name: str) -> str:
 
 
 def format_backend(obj: VPNConfig, name: str) -> Markup:
-    """Форматирует бэкенд (AmneziaWG/XRay) цветным бейджем."""
+    """Форматирует бэкенд (AmneziaWG/Remnawave) цветным бейджем."""
     if not obj.backend:
         return badge("—", "dark")
     label = VPN_BACKEND_LABELS.get(obj.backend, obj.backend)
@@ -94,7 +94,7 @@ def format_status_reason(obj: VPNConfig, name: str) -> str:
 def format_protocol(obj: VPNConfig, name: str) -> str:
     """Отображает протокол(ы) конфига человекочитаемо.
 
-    Для XRay-подписки `protocol` хранит несколько значений через запятую
+    Для подписки панели `protocol` хранит несколько значений через запятую
     (по одному на inbound) — каждое значение подписывается отдельно.
     """
     if not obj.protocol:
@@ -176,7 +176,7 @@ class VPNConfigAdmin(ModelView, model=VPNConfig):
         # недоступному из api/, см. api/vpn/locations.py) — список строится
         # запросом DISTINCT по реальным значениям в БД.
         AllUniqueStringValuesFilter(VPNConfig.node_name, title="Нода"),
-        # Contains, а не выпадающий список: XRay-подписка хранит несколько
+        # Contains, а не выпадающий список: подписка панели хранит несколько
         # значений в protocol через запятую (см. VPNConfig.protocol) —
         # и Equals, и список уникальных сырых строк для такого поля не имеют
         # смысла.

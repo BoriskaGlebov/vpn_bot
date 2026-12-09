@@ -100,7 +100,7 @@ def test_extract_node_display_live_node_wins_over_legacy():
 
 
 def test_extract_node_display_ignores_unrelated_node_keys():
-    """Служебные поля ноды (`host`, `username`, `xray` и т.п.) не ломают сборку."""
+    """Служебные поля ноды (`host`, `username`, `proxy` и т.п.) не ломают сборку."""
     raw_config = {
         "vpn": {
             "nodes": {
@@ -110,7 +110,7 @@ def test_extract_node_display_ignores_unrelated_node_keys():
                     "location_prefix": "FR",
                     "host": "vps02-awg.example.com",
                     "username": "boris02",
-                    "xray": {"host": "vps02-sub.example.com"},
+                    "proxy": {"prefix": "proxy-example"},
                 },
             },
         }
