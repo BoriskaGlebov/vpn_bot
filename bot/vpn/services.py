@@ -1,8 +1,7 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import cast
 
 from aiogram.types import User as TGUser
 from loguru import logger
@@ -27,12 +26,9 @@ from bot.vpn.utils.amnezia_wg import (
 )
 from bot.vpn.utils.mtproto import HostDockerSSHClient, MTProtoProxy
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
-from bot.vpn.utils.x_ray_config import ThreeXUIAdapter, XRayRegistry
-from bot.vpn.utils.x_ray_exceptions import ThreeXUIConfigNotFoundError
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
 
 ssh_lock = asyncio.Lock()
-xray_lock = asyncio.Lock()
 remnawave_lock = asyncio.Lock()
 
 # HWID-лимит на один Remnawave-конфиг: запас на переустановку клиента без замены
@@ -87,19 +83,19 @@ def ssh_client_factory_for(node: VPNNode) -> type[AsyncSSHClientWG]:
 
 
 class VPNService:
-    """Сервис управления VPN-конфигурациями и XRay-подписками.
+    """Сервис управления VPN-конфигурациями и подписками панели.
 
     Отвечает за:
         - проверку лимитов пользователей
         - генерацию VPN/WireGuard-конфигураций
         - создание MTProto proxy-ссылок
-        - управление XRay-подписками
+        - выдачу и продление подписок Remnawave
         - сохранение конфигураций в БД
 
     Attributes
         api_adapter: Адаптер для работы с VPN API.
         user_adapter: Адаптер для работы с пользователями.
-        xray_registry: Реестр XRay-адаптеров по локациям.
+        remnawave: Адаптер панели Remnawave.
 
     """
 
@@ -107,7 +103,6 @@ class VPNService:
         self,
         adapter: VPNAPIAdapter,
         user_adapter: UsersAPIAdapter,
-        xray_registry: XRayRegistry,
         remnawave: RemnawaveAdapter | None = None,
     ) -> None:
         """Инициализирует сервис управления VPN-конфигурациями.
@@ -115,7 +110,6 @@ class VPNService:
         Args:
             adapter: Адаптер для взаимодействия с VPN API.
             user_adapter: Адаптер для работы с пользователями.
-            xray_registry: Реестр XRay-адаптеров.
             remnawave: Адаптер панели Remnawave. `None`, если интеграция
                 не включена — выдача Remnawave-подписки в этом случае
                 недоступна (`generate_remnawave_subscription` поднимет
@@ -124,7 +118,6 @@ class VPNService:
         """
         self.api_adapter = adapter
         self.user_adapter = user_adapter
-        self.xray_registry = xray_registry
         self.remnawave = remnawave
 
     async def _limit_and_user_inf(self, tg_user: TGUser) -> SUserOut:
@@ -485,229 +478,25 @@ class VPNService:
 
         return subscription_url
 
-    def _adapter_for(
-        self, cfg: SVPNConfigOut
-    ) -> ThreeXUIAdapter | RemnawaveAdapter | None:
+    def _adapter_for(self, cfg: SVPNConfigOut) -> RemnawaveAdapter | None:
         """Возвращает адаптер панели для конкретной VPN-конфигурации.
 
-        Выбор идёт по `cfg.backend`:
-            - `REMNAWAVE` → `self.remnawave` (может быть `None`, если
-              интеграция отключена/удалена — вызывающий код должен
-              деградировать до "пропустить этот конфиг");
-            - прочие бэкенды с `node_name` → XRay-адаптер соответствующей
-              ноды (через `xray_registry.get_optional`).
-
-        AmneziaWG сюда не маршрутизируется (управляется по SSH, не
-        через панель) — для него возвращается `None`.
+        Панельный бэкенд остался один — Remnawave. AmneziaWG сюда не
+        маршрутизируется (управляется по SSH, а не через панель), поэтому
+        для него возвращается `None`.
 
         Args:
             cfg: VPN-конфиг из БД.
 
         Returns
-            ThreeXUIAdapter | RemnawaveAdapter | None: Адаптер панели,
-                либо `None`, если бэкенд не управляется через панель или
-                соответствующая нода/интеграция недоступна.
+            RemnawaveAdapter | None: Адаптер панели, либо `None`, если
+                бэкенд не панельный или интеграция отключена — вызывающий
+                код должен деградировать до "пропустить этот конфиг".
 
         """
         if cfg.backend == VPNBackend.REMNAWAVE:
             return self.remnawave
-        if cfg.node_name is None:
-            return None
-        return self.xray_registry.get_optional(cfg.node_name)
-
-    @staticmethod
-    def _group_xray_config_ids(
-        configs: list[SVPNConfigOut],
-    ) -> tuple[dict[str, set[str]], set[str]]:
-        """Группирует `config_id` XRay-конфигов пользователя по ноде.
-
-        Конфиги, у которых `node_name` уже известен (заполняется при создании,
-        см. `generate_xray_subscription`), группируются по ноде — можно
-        обратиться сразу к нужному адаптеру вместо перебора всех
-        зарегистрированных нод. Конфиги старого формата (созданы до появления
-        `node_name`/`config_ids`) возвращаются отдельным множеством — по ним
-        по-прежнему приходится перебирать все ноды (см. `xray_registry.all()`
-        в вызывающем коде).
-
-        Берутся только конфиги с `backend=XRAY` и заполненным `config_ids`.
-        Раньше для записей без `config_ids` (старые, до появления этого поля)
-        он парсился из `pub_key` — перегрузка одного поля под два бэкенда;
-        миграция `1a242e081dff` заполнила `config_ids` для всех
-        таких записей, поэтому парсинг не нужен — WireGuard-конфиги просто
-        пропускаются по `backend` (они не хранят срок действия на сервере —
-        продлевать там нечего).
-
-        Args:
-            configs: Список VPN-конфигов пользователя.
-
-        Returns
-            tuple[dict[str, set[str]], set[str]]:
-                (config_id по нодам, config_id без известной ноды).
-
-        """
-        by_node: dict[str, set[str]] = {}
-        legacy: set[str] = set()
-        for config in configs:
-            if config.backend != VPNBackend.XRAY or config.config_ids is None:
-                continue
-            if config.node_name:
-                by_node.setdefault(config.node_name, set()).update(config.config_ids)
-            else:
-                legacy.update(config.config_ids)
-        return by_node, legacy
-
-    async def extend_user_xray_subscription(self, user: SUserOut) -> list[str]:
-        """Продлевает существующие XRay-конфигурации пользователя на всех нодах.
-
-        Вызывается при продлении/активации платной подписки: сама подписка
-        живёт в БД `api/`, но выданные ранее XRay-конфиги на панелях 3x-ui
-        хранят свой собственный `expiryTime` и не продлеваются вместе с ней
-        автоматически — без этого метода пользователь после оплаты продления
-        всё равно терял бы доступ по старому сроку.
-
-        Не создаёт новых конфигов (в отличие от `generate_xray_subscription`) —
-        только обновляет `expiryTime` уже существующих, поэтому у
-        пользователя без активной подписки или без XRay-конфигов — это no-op.
-
-        Args:
-            user: Пользователь с уже применённой (продлённой) подпиской —
-                `current_subscription.end_date` используется как новая точка
-                отсчёта оставшихся дней.
-
-        Returns
-            list[str]: `config_id` продлённых XRay-конфигураций. Пустой
-                список, если у пользователя нет активной подписки или
-                XRay-конфигов — это не ошибка.
-
-        Raises
-            PanelError: Если у пользователя есть XRay-конфиги, но продлить
-                их не удалось ни на одной из зарегистрированных нод.
-
-        """
-        sub = user.current_subscription
-        if sub is None or not sub.is_active:
-            logger.debug(
-                "Нет активной подписки — пропуск продления XRay tg_id={}",
-                user.telegram_id,
-            )
-            return []
-
-        now = datetime.now(settings_bot.core.tzinfo)
-        end = subscription_end_aware(sub)
-
-        # `end=None` (бессрочная подписка) и «end уже в прошлом» (срок истёк/
-        # истекает сегодня) — разные ситуации, раньше схлопнутые в одну
-        # ветку «пропустить». Бессрочной подписке продление НУЖНО:
-        # выданный ранее конфиг хранит свой собственный expiryTime и не
-        # станет бессрочным сам. Истинно истёкшей — действительно no-op.
-        is_unlimited = end is None
-
-        if end is not None and end <= now:
-            logger.debug(
-                "Подписка истекла — пропуск продления XRay tg_id={}",
-                user.telegram_id,
-            )
-            return []
-
-        by_node, legacy = self._group_xray_config_ids(user.vpn_configs)
-        if not by_node and not legacy:
-            logger.debug(
-                "У пользователя tg_id={} нет XRay-конфигов для продления",
-                user.telegram_id,
-            )
-            return []
-
-        logger.info(
-            "Продление XRay-конфигов tg_id={} by_node={} legacy={} unlimited={} end={}",
-            user.telegram_id,
-            by_node,
-            legacy,
-            is_unlimited,
-            end,
-        )
-
-        # Бессрочной подписке конфиги не продлеваются до момента — им снимают
-        # срок действия целиком. См. предупреждение о непроверенном
-        # поведении панели в докстринге set_unlimited_config. Иначе —
-        # абсолютный момент `end`, тот же, что получает `add_new_config` при
-        # выдаче (раньше здесь считались days через timedelta.days,
-        # что теряло до суток оплаченного срока на каждом продлении). `cast`
-        # здесь безопасен: ветка `extend_config` берётся только когда
-        # `is_unlimited` ложно, то есть `end is not None`.
-        extend_fn: Callable[[ThreeXUIAdapter, Iterable[str]], Awaitable[list[str]]] = (
-            (lambda adapter, ids: adapter.set_unlimited_config(config_ids=list(ids)))
-            if is_unlimited
-            else (
-                lambda adapter, ids: adapter.extend_config(
-                    config_ids=list(ids), expires_at=cast(datetime, end)
-                )
-            )
-        )
-
-        extended: list[str] = []
-        pending: set[str] = set()
-        last_error: PanelError | None = None
-
-        async with xray_lock:
-            for node_name, ids in by_node.items():
-                adapter = self.xray_registry.get_optional(node_name)
-                if adapter is None:
-                    # Нода была удалена из конфигурации после создания
-                    # конфига — деградируем до перебора наравне с legacy.
-                    legacy.update(ids)
-                    continue
-                try:
-                    done = await extend_fn(adapter, ids)
-                except ThreeXUIConfigNotFoundError:
-                    pending.update(ids)
-                    continue
-                except PanelError as exc:
-                    logger.warning(
-                        "Ошибка продления XRay-конфигов tg_id={} на {}: {}",
-                        user.telegram_id,
-                        adapter,
-                        exc,
-                    )
-                    last_error = exc
-                    pending.update(set(ids) - set(done))
-                    continue
-                extended.extend(done)
-                pending.update(set(ids) - set(done))
-
-            for adapter in self.xray_registry.all() if legacy else []:
-                if not legacy:
-                    break
-                try:
-                    done = await extend_fn(adapter, legacy)
-                except ThreeXUIConfigNotFoundError:
-                    continue
-                except PanelError as exc:
-                    logger.warning(
-                        "Ошибка продления XRay-конфигов tg_id={} на {}: {}",
-                        user.telegram_id,
-                        adapter,
-                        exc,
-                    )
-                    last_error = exc
-                    continue
-                extended.extend(done)
-                legacy.difference_update(done)
-            pending.update(legacy)
-
-        if pending:
-            logger.error(
-                "Не удалось продлить часть XRay-конфигов tg_id={} config_ids={}",
-                user.telegram_id,
-                pending,
-            )
-            raise last_error or ThreeXUIConfigNotFoundError(config_ids=list(pending))
-
-        logger.info(
-            "XRay-конфиги продлены tg_id={} config_ids={}",
-            user.telegram_id,
-            extended,
-        )
-        return extended
+        return None
 
     async def sync_remnawave_tier(self, user: SUserOut) -> None:
         """Синхронизирует squad'ы Remnawave-конфигов пользователя с его тарифом.
@@ -823,71 +612,14 @@ class VPNService:
                     had_error = True
         return False, had_error
 
-    async def _delete_from_xray(
-        self,
-        file_name: str,
-        node_name: str | None = None,
-        config_ids: list[str] | None = None,
-    ) -> tuple[bool, bool]:
-        """Пытается удалить конфиг XRay на панелях 3x-ui.
-
-        Если `node_name` известен и адаптер для такой ноды зарегистрирован —
-        удаляет только на ней. Иначе (старая запись без `node_name`, либо
-        нода с тех пор пропала из реестра) — перебирает все зарегистрированные
-        ноды, как раньше.
-
-        `config_ids=None` означает, что конфига в 3x-ui нет (вызывающий код
-        передаёт `config.config_ids` из БД — для XRay-конфигов он всегда
-        заполнен после миграции `1a242e081dff`).
-
-        Args:
-            file_name: Имя файла — только для логирования.
-            node_name: Имя ноды, на которой создан конфиг, если известно.
-            config_ids: Список config_id.
-
-        Returns
-            tuple[bool, bool]: (найден_и_удалён, была_ошибка_запроса).
-
-        """
-        if config_ids is None:
-            return False, False
-
-        adapters = self.xray_registry.all()
-        known_adapter = self.xray_registry.get_optional(node_name)
-        if known_adapter is not None:
-            adapters = [known_adapter]
-
-        deleted_any = False
-        had_error = False
-        for adapter in adapters:
-            for config_id in config_ids:
-                try:
-                    if await adapter.delete_config(config_id=config_id):
-                        deleted_any = True
-                except (APIClientError, PanelError) as e:
-                    logger.warning(
-                        "Ошибка удаления config_id={} в {}: {}",
-                        config_id,
-                        adapter,
-                        e,
-                    )
-                    had_error = True
-        if deleted_any:
-            logger.info("Конфиг {} удалён через 3x-ui", file_name)
-        return deleted_any, had_error
-
     async def revoke_config_access(self, config: SVPNConfigOut) -> bool:
         """Отзывает доступ конфига на нодах/панелях, не трогая запись в БД.
 
-        Если `config.backend` известен (заполняется при создании, см.
-        `generate_user_config`/`generate_xray_subscription`) — пробует
-        удалить только на соответствующем бэкенде, без обращения ко второму.
-        Для старых записей без `backend` — как раньше: сначала WireGuard
-        (Amnezia, по SSH), затем, если не найден — XRay (3x-ui). В обоих
-        случаях `config.node_name` (если известен) используется для прямого
-        обращения к нужной ноде вместо перебора всех зарегистрированных.
         Remnawave-конфиг (`backend=remnawave`) удаляется на единственной
-        панели по `config_ids` через `_adapter_for`, без SSH/3x-ui.
+        панели по `config_ids` через `_adapter_for`, без SSH. Остальные —
+        WireGuard (Amnezia) по SSH: `config.node_name`, если известен,
+        используется для прямого обращения к нужной ноде вместо перебора
+        всех сконфигурированных.
 
         Отдельный от `delete_user_config` метод нужен каналу api → bot
         (`bot/internal`): там запись в БД удаляет сам `api/` и только после
@@ -909,23 +641,10 @@ class VPNService:
         if config.backend == VPNBackend.REMNAWAVE:
             return await self._delete_from_remnawave(config)
 
-        deleted = False
-        had_error = False
-
-        if config.backend != VPNBackend.XRAY:
-            async with ssh_lock:
-                deleted, had_error = await self._delete_from_ssh_nodes(
-                    config.pub_key, config.file_name, node_name=config.node_name
-                )
-
-        if not deleted and config.backend != VPNBackend.AMNEZIA:
-            async with xray_lock:
-                deleted, xray_error = await self._delete_from_xray(
-                    config.file_name,
-                    node_name=config.node_name,
-                    config_ids=config.config_ids,
-                )
-                had_error = had_error or xray_error
+        async with ssh_lock:
+            deleted, had_error = await self._delete_from_ssh_nodes(
+                config.pub_key, config.file_name, node_name=config.node_name
+            )
 
         if not deleted and had_error:
             raise VPNConfigDeletionFailedError(file_name=config.file_name)
@@ -1058,7 +777,7 @@ class VPNService:
 
         if not deleted:
             logger.warning(
-                "Конфиг {} не найден ни в Amnezia, ни в 3x-ui — удаляю только из БД",
+                "Конфиг {} не найден ни в Amnezia, ни в Remnawave — удаляю только из БД",
                 config.file_name,
             )
 

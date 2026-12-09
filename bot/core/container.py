@@ -258,7 +258,6 @@ class Container:
         self.vpn_service = VPNService(
             adapter=self.vpn_adapter,
             user_adapter=self.user_adapter,
-            xray_registry=self.xray_adapters,
             remnawave=self.remnawave,
         )
         self.subscription_service = SubscriptionService(
@@ -293,7 +292,6 @@ class Container:
             bot=bot,
             adapter=self.scheduler_adapter,
             vpn_adapter=self.vpn_adapter,
-            xray_registry=self.xray_adapters,
             remnawave=self.remnawave,
         )
 

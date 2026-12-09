@@ -40,10 +40,10 @@ def webhook_service(
 async def test_handle_event_paid_confirms_via_subscription_service(
     webhook_service, payment_service_mock, subscription_service_mock
 ):
-    """При успешной оплате подтверждение (и продление XRay-конфигов) должно
+    """При успешной оплате подтверждение (и продление Remnawave-конфигов) должно
     идти через `subscription_service`, а не напрямую через `payment_service` —
-    иначе `SubscriptionService._extend_xray_after_payment` не вызывается и
-    XRay-конфиги на панели 3x-ui остаются с истёкшим сроком.
+    иначе `SubscriptionService._apply_remnawave_after_payment` не вызывается и
+    Remnawave-конфиги на панели остаются с истёкшим сроком.
     """
     tx = SimpleNamespace(id="tx-1", tg_id=123, amount=1000)
     payment_service_mock.get_by_gateway_id.return_value = tx
