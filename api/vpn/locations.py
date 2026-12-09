@@ -1,44 +1,31 @@
 """Резолв страны VPN-ноды для отображения в админке (#383).
 
-Название страны берётся из общего справочника `shared/vpn/locations.py` —
-той же карты node_name → страна, которой пользуется `bot/utils/formatting.py`.
-
-Флаг здесь — статическое зеркало `settings_bot.vpn.nodes[node].flag`:
-`api/` к этой секции настроек бота доступа не имеет (см. `api/core/config.py`),
-поэтому значение продублировано руками. Если флаг ноды поменяют в
-`app_config*.toml`, его придётся обновить и здесь — иначе разойдётся с тем,
-что видит пользователь в боте.
+Флаг и название страны берутся из настроек (`settings_api.vpn_node_display`),
+то есть из секций `[vpn.nodes]` / `[vpn.legacy_nodes]` того же
+`app_config*.toml`, который читает бот. Раньше карта флагов была продублирована
+здесь руками — добавление ноды требовало правок в трёх местах и молча
+расходилось с тем, что видит пользователь в боте (#441).
 """
 
-from shared.vpn.locations import resolve_country_name
+from api.core.config import settings_api
 
 UNKNOWN_NODE_COUNTRY = "—"
-
-NODE_FLAGS: dict[str, str] = {
-    "de": "🇩🇪",
-    "fr": "🇫🇷",
-    "sof": "🇧🇬",
-    "waw": "🇵🇱",
-    "fi": "🇫🇮",
-    "dk": "🇩🇰",
-    "sto": "🇸🇪",
-    "ru": "🇷🇺",
-}
 
 
 def resolve_country(node_name: str | None) -> str:
     """Определяет страну ноды (с флагом) по её имени для отображения в админке.
 
     Args:
-        node_name (str | None): Имя ноды (ключ `settings_bot.vpn.nodes`,
-            например "de", "fr", "sof", "waw") либо None.
+        node_name (str | None): Имя ноды (ключ `[vpn.nodes]` либо
+            `[vpn.legacy_nodes]`, например "de", "fr", "sof") либо None.
 
     Returns
-        str: "{флаг} {страна}", либо просто `UNKNOWN_NODE_COUNTRY` для
-            неизвестной или отсутствующей ноды (без флага — его тоже
-            нет).
+        str: "{флаг} {страна}", либо `UNKNOWN_NODE_COUNTRY` для неизвестной
+            или отсутствующей ноды, а также для ноды без заполненного
+            отображения.
 
     """
-    name = resolve_country_name(node_name, default=UNKNOWN_NODE_COUNTRY)
-    flag = NODE_FLAGS.get(node_name) if node_name else None
-    return f"{flag} {name}" if flag else name
+    display = settings_api.vpn_node_display.get(node_name) if node_name else None
+    if display is None:
+        return UNKNOWN_NODE_COUNTRY
+    return display.country_with_flag or UNKNOWN_NODE_COUNTRY

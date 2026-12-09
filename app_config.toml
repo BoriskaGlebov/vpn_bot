@@ -82,6 +82,7 @@ protocol_version = "v3"
 use_local        = false
 location_prefix  = "FR"
 flag             = "🇫🇷"
+country          = "Франция (Париж)"
 enabled          = true
 amnezia_enabled  = true
 premium          = true
@@ -116,6 +117,7 @@ protocol_version = "v2"
 use_local        = false
 location_prefix  = "SOF"
 flag             = "🇧🇬"
+country          = "Болгария (София)"
 enabled          = true
 amnezia_enabled  = true
 premium          = true
@@ -150,6 +152,7 @@ protocol_version = "v3"
 use_local        = false
 location_prefix  = "STO"
 flag             = "🇸🇪"
+country          = "Швеция (Стокгольм)"
 enabled          = true
 amnezia_enabled  = true
 
@@ -184,6 +187,7 @@ protocol_version = "v3"
 use_local        = false
 location_prefix  = "WAW"
 flag             = "🇵🇱"
+country          = "Польша (Варшава)"
 enabled          = true
 amnezia_enabled  = true
 
@@ -240,6 +244,26 @@ protocol = "vless_reality_tcp"
 #port     = 9443
 #name     = "🇩🇰 | TCP Reality Test"
 #protocol = "vless_reality_tcp"
+
+# ── Выведенные из эксплуатации ноды ───────────────────────────────────────
+# Доступов к этим нодам больше нет, но в БД остались VPNConfig с их node_name —
+# админке нужно показать страну таких записей. Только отображение, никаких
+# хостов и учётных данных. Ключ не должен пересекаться с [vpn.nodes] (см.
+# api/tests/unit/test_vpn_locations_config.py).
+[vpn.legacy_nodes.de]
+location_prefix = "DE"
+flag            = "🇩🇪"
+country         = "Германия (Франкфурт)"
+
+[vpn.legacy_nodes.fi]
+location_prefix = "FI"
+flag            = "🇫🇮"
+country         = "Финляндия"
+
+[vpn.legacy_nodes.dk]
+location_prefix = "DK"
+flag            = "🇩🇰"
+country         = "Дания (Копенгаген)"
 
 # === REMNAWAVE ===
 [remnawave]

@@ -31,6 +31,7 @@ from shared.config.app_config import SettingsApp, SettingsCommon, load_toml_conf
 from shared.config.db_config import RedisSettings
 from shared.config.logger_config import LoggerConfig
 from shared.enums.vpn_enum import VPNProtocol
+from shared.vpn.locations import NodeDisplay
 
 __all__ = ["logger", "settings_bot", "bot", "dp"]
 
@@ -265,6 +266,10 @@ class VPNNode(SettingsCommon):
         location_prefix (str): Префикс локации для отображения пользователю
             на кнопках (например, "FR", "SOF") — не ключ ноды в `nodes`.
         flag (str): Флаг страны для кнопок.
+        country (str): Название страны ноды (при необходимости с городом) для
+            текста сообщений и колонки «Страна» в админке. Раньше жило картой
+            в коде (`shared/vpn/locations.py`), из-за чего добавление ноды
+            требовало правок в трёх местах (#441).
         premium (bool): Нода доступна только премиум-пользователям. Делит
             сконфигурированные ноды на стандартный и премиум наборы —
             добавление новой ноды в конфиг автоматически делает её доступной
@@ -284,6 +289,7 @@ class VPNNode(SettingsCommon):
     use_local: bool = False
     location_prefix: str = "FR"
     flag: str = "🏴‍☠️"
+    country: str = ""
     premium: bool = False
     proxy: ProxySettings | None = None
     xray: XRaySettings | None = None
@@ -315,6 +321,15 @@ class VPNNode(SettingsCommon):
         if self.proxy is None:
             raise ProxyNotConfiguredError(self.host)
         return self.proxy
+
+    @property
+    def display(self) -> NodeDisplay:
+        """Отображение ноды (флаг, страна, префикс) — см. `format_vpn_location`."""
+        return NodeDisplay(
+            flag=self.flag,
+            country=self.country,
+            location_prefix=self.location_prefix,
+        )
 
     @property
     def xray_available(self) -> bool:

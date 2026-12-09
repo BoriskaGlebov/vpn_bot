@@ -259,6 +259,7 @@ container = "amnezia-awg2"
 use_local = true                  # true — бот и VPN на одном сервере
 location_prefix = "XX"            # показывается пользователю на кнопке (не <name>)
 flag = "🏳️"
+country = "Страна (Город)"        # полное название для текста сообщений и колонки «Страна» в админке
 premium = false                   # true — нода только для премиум-подписчиков
 
 [vpn.nodes.<name>.proxy]          # опционально — MTProto-прокси на этой ноде
@@ -278,6 +279,11 @@ enabled = true                    # false — панель временно не
 decommissioned = false            # true — панель погашена навсегда: планировщик удаляет её
                                   # конфиги из БД, не обращаясь к панели
 # + [[vpn.nodes.<name>.xray.inbounds]] — список { port, name } на ноду
+
+[vpn.legacy_nodes.<name>]         # нода выведена из эксплуатации: доступов нет, секция
+location_prefix = "XX"            # [vpn.nodes.<name>] удалена, но в БД остались VPNConfig
+flag = "🏳️"                       # с её node_name — админке нужно показать их страну.
+country = "Страна (Город)"        # Только отображение, без хостов и учётных данных
 
 [remnawave]                       # опционально — одна панель Remnawave на всю установку
 api_url = "remnawave-panel.example.com"
@@ -323,6 +329,29 @@ model_name = "intfloat/multilingual-e5-small"
 embedding_dim = 256
 normalize = true
 ```
+
+### Добавить или вывести VPN-ноду
+
+Правится только конфиг — в коде никаких карт `нода → страна/флаг` нет (#441).
+
+**Добавить ноду:**
+
+1. Завести секцию `[vpn.nodes.<name>]` в `app_config.toml` (прод) и/или
+   `app_config.develop.toml` (develop) — файлы не объединяются между собой, нода появится
+   только там, куда её добавили.
+2. Заполнить отображение: `location_prefix`, `flag`, `country`. Без них падает
+   `api/tests/unit/test_vpn_locations_config.py` — это и есть напоминание.
+3. Если на ноде есть панель 3x-ui или MTProto-прокси — добавить `[vpn.nodes.<name>.xray]`
+   (+ `[[...xray.inbounds]]`) и `[vpn.nodes.<name>.proxy]`.
+4. Если ключ ноды лежал в `[vpn.legacy_nodes]` — убрать его оттуда: страна не должна
+   задаваться дважды, пересечение секций тоже проверяется тестом.
+
+Код править не нужно: `standard_nodes()`/`premium_nodes()`, `XRayRegistry` и отображение
+локации собираются из конфига.
+
+**Вывести ноду из эксплуатации:** перенести ключ из `[vpn.nodes.<name>]` в
+`[vpn.legacy_nodes.<name>]`, оставив только `location_prefix`, `flag`, `country`. Выданные
+конфиги остаются в БД, и админка продолжает показывать их страну.
 
 ## Запуск
 

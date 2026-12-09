@@ -3,7 +3,6 @@ from datetime import datetime
 from aiogram.types import User
 
 from bot.core.config import settings_bot
-from shared.vpn.locations import resolve_country_name
 
 
 def format_username(user: User | None) -> str:
@@ -86,7 +85,4 @@ def format_vpn_location(node_name: str | None, short: bool = False) -> str:
     node = settings_bot.vpn.get_optional(node_name) if node_name else None
     if node is None:
         return "❔ неизвестно"
-    if short:
-        return f"{node.flag} {node.location_prefix}"
-    country = resolve_country_name(node_name, default=node.location_prefix)
-    return f"{node.flag} {country} ({node.location_prefix})"
+    return node.display.short if short else node.display.full

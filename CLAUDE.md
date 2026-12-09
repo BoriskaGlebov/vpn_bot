@@ -14,7 +14,7 @@ Three independently-runnable services live in one repo:
 - `api/` — internal FastAPI app + **SQLAdmin** admin UI. This is the only service that talks to Postgres directly. Entry point `api/main.py`, served on port 8089 under root path `/api`.
 - `ai_service/` — optional AI/LLM service (Yandex AI Studio + LangChain + pgvector), currently mostly disabled/WIP (see commented-out `ai` router wiring in `bot/main.py`).
 
-`shared/` holds code used by more than one service: pydantic-settings config loaders (`shared/config/`), Redis/HTTPX client interfaces (`shared/interfaces/`), and enums.
+`shared/` holds code used by more than one service: pydantic-settings config loaders (`shared/config/`), Redis/HTTPX client interfaces (`shared/interfaces/`), enums, and VPN-node display formatting (`shared/vpn/locations.py` — flag/country/prefix come from the `[vpn.nodes]`/`[vpn.legacy_nodes]` TOML sections that both services read; there is no node→country map in code).
 
 ## Commands
 
