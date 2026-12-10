@@ -147,16 +147,37 @@ async def test_add_config_creates_when_under_limit(session, monkeypatch, user):
     session.add.assert_called_once_with(config)
 
 
+@pytest.mark.parametrize("backend", ["remnawave", "amnezia", None])
 @pytest.mark.asyncio
-async def test_add_config_remnawave_skips_limit_when_over(session, monkeypatch, user):
-    """Лимит исчерпан, но backend=remnawave -> конфиг создаётся без VPNLimitError (#373).
+async def test_add_config_raises_over_limit_for_every_backend(
+    session, monkeypatch, user, backend
+):
+    """Лимит исчерпан -> VPNLimitError независимо от бэкенда (#426).
 
-    Девайс-лимит для Remnawave обеспечивает панель (hwidDeviceLimit), а слотовый
-    учёт считает все бэкенды вперемешку и в окне миграции блокировал бы перевыпуск
-    ссылки у пользователя со старыми Amnezia-конфигами. Проверка активной
-    подписки при этом сохраняется (её делает get_limit_status выше по коду).
+    Обход для Remnawave существовал на окно миграции: слотовый учёт считает
+    все бэкенды вперемешку, и старые 3x-ui-конфиги блокировали перевыпуск
+    ссылки. Таких конфигов в БД больше нет, одна подписка Remnawave считается
+    одним слотом, как и один Amnezia-конфиг.
     """
     monkeypatch.setattr("api.vpn.dao.DEVICE_LIMITS", {"pro": 1})
+    monkeypatch.setattr(VPNConfigDAO, "count", AsyncMock(return_value=1))
+
+    with pytest.raises(VPNLimitError):
+        await VPNConfigDAO.add_config(
+            session=session,
+            user=user,
+            file_name="x.conf",
+            pub_key="key",
+            backend=backend,
+        )
+
+    session.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_add_config_remnawave_created_when_slot_free(session, monkeypatch, user):
+    """Свободный слот -> Remnawave-конфиг создаётся как любой другой."""
+    monkeypatch.setattr("api.vpn.dao.DEVICE_LIMITS", {"pro": 2})
     monkeypatch.setattr(VPNConfigDAO, "count", AsyncMock(return_value=1))
 
     config = await VPNConfigDAO.add_config(
@@ -169,21 +190,3 @@ async def test_add_config_remnawave_skips_limit_when_over(session, monkeypatch, 
 
     assert config.backend == "remnawave"
     session.add.assert_called_once_with(config)
-
-
-@pytest.mark.asyncio
-async def test_add_config_non_remnawave_still_raises_over_limit(
-    session, monkeypatch, user
-):
-    """Лимит исчерпан, backend=amnezia -> VPNLimitError (обход лимита только для remnawave)."""
-    monkeypatch.setattr("api.vpn.dao.DEVICE_LIMITS", {"pro": 1})
-    monkeypatch.setattr(VPNConfigDAO, "count", AsyncMock(return_value=1))
-
-    with pytest.raises(VPNLimitError):
-        await VPNConfigDAO.add_config(
-            session=session,
-            user=user,
-            file_name="x.conf",
-            pub_key="key",
-            backend="amnezia",
-        )

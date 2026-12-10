@@ -85,7 +85,10 @@ async def test_generate_user_config_success(mocker, user_out):
     assert file_path3.name == "test.png"
     assert pub_key == "pubkey123"
 
-    api_adapter.check_limit.assert_awaited_once_with(tg_id=123)
+    # Лимит спрашивается по telegram_id уже зарегистрированного пользователя
+    # из api/, а не по сырому id из события Telegram (значения совпадают в
+    # проде, в тесте фикстура user_out задаёт свой).
+    api_adapter.check_limit.assert_awaited_once_with(tg_id=user_out.telegram_id)
 
     user_adapter.register.assert_awaited_once()
 
@@ -530,7 +533,7 @@ async def test_generate_remnawave_subscription_success(mocker, tg_user):
     )
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         return_value=(user, user.current_subscription),
     )
 
@@ -579,10 +582,10 @@ async def test_generate_remnawave_subscription_not_configured_raises(mocker, tg_
 
 @pytest.mark.asyncio
 async def test_generate_remnawave_subscription_no_subscription_raises(mocker, tg_user):
-    """_require_active_subscription поднял SubscriptionNotFoundError -> generate пробрасывает его, add_new_config не вызывается.
+    """_require_slot_and_subscription поднял SubscriptionNotFoundError -> generate пробрасывает его, add_new_config не вызывается.
 
     Сама логика "нет подписки / неактивна / истекла" теперь живёт в
-    `_require_active_subscription` и покрыта отдельными тестами на этот
+    `_require_slot_and_subscription` и покрыта отдельными тестами на этот
     метод — здесь проверяем только то, что `generate_remnawave_subscription`
     корректно делегирует валидацию и ничего не глушит.
     """
@@ -594,7 +597,7 @@ async def test_generate_remnawave_subscription_no_subscription_raises(mocker, tg
 
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
     )
 
@@ -608,7 +611,7 @@ async def test_generate_remnawave_subscription_no_subscription_raises(mocker, tg
 async def test_generate_remnawave_subscription_inactive_subscription_raises(
     mocker, tg_user
 ):
-    """_require_active_subscription поднял SubscriptionNotFoundError (неактивная подписка) -> generate пробрасывает его."""
+    """_require_slot_and_subscription поднял SubscriptionNotFoundError (неактивная подписка) -> generate пробрасывает его."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
     remnawave = mocker.AsyncMock()
@@ -617,7 +620,7 @@ async def test_generate_remnawave_subscription_inactive_subscription_raises(
 
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
     )
 
@@ -629,7 +632,7 @@ async def test_generate_remnawave_subscription_inactive_subscription_raises(
 
 @pytest.mark.asyncio
 async def test_generate_remnawave_subscription_expired_end_date_raises(mocker, tg_user):
-    """_require_active_subscription поднял SubscriptionNotFoundError (истёкшая подписка) -> generate пробрасывает его."""
+    """_require_slot_and_subscription поднял SubscriptionNotFoundError (истёкшая подписка) -> generate пробрасывает его."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
     remnawave = mocker.AsyncMock()
@@ -638,7 +641,7 @@ async def test_generate_remnawave_subscription_expired_end_date_raises(mocker, t
 
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         side_effect=SubscriptionNotFoundError(tg_id=tg_user.id),
     )
 
@@ -667,7 +670,7 @@ async def test_generate_remnawave_subscription_defaults_sub_type_to_standard(
     )
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         return_value=(user, user.current_subscription),
     )
 
@@ -695,7 +698,7 @@ async def test_generate_remnawave_subscription_empty_config_ids_raises(mocker, t
     )
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         return_value=(user, user.current_subscription),
     )
 
@@ -726,7 +729,7 @@ async def test_generate_remnawave_subscription_db_error_rolls_back_panel_user(
     )
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         return_value=(user, user.current_subscription),
     )
 
@@ -747,10 +750,10 @@ async def test_generate_remnawave_subscription_db_error_rolls_back_panel_user(
 
 
 @pytest.mark.asyncio
-async def test_require_active_subscription_active_returns_user_and_sub_without_limit_check(
+async def test_require_slot_and_subscription_active_returns_user_and_sub(
     mocker, tg_user
 ):
-    """Активная не истёкшая подписка -> (user, sub), check_limit вообще не вызывается (суть #373)."""
+    """Активная не истёкшая подписка и свободный слот -> (user, sub)."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
 
@@ -768,18 +771,20 @@ async def test_require_active_subscription_active_returns_user_and_sub_without_l
     user.current_subscription = sub
     user_adapter.register.return_value = (user, False)
 
-    result_user, result_sub = await service._require_active_subscription(tg_user)
+    api_adapter.check_limit.return_value = SVPNCheckLimitResponse(
+        can_add=True, limit=10, current=1
+    )
+
+    result_user, result_sub = await service._require_slot_and_subscription(tg_user)
 
     assert result_user is user
     assert result_sub is sub
-    api_adapter.check_limit.assert_not_called()
+    api_adapter.check_limit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_require_active_subscription_can_add_false_does_not_block(
-    mocker, tg_user
-):
-    """can_add=False в check_limit никак не влияет: метод всё равно отдаёт подписку, check_limit не вызван."""
+async def test_require_slot_and_subscription_limit_reached_blocks(mocker, tg_user):
+    """Забитый лимит слотов блокирует и панельную выдачу — обход снят (#426)."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
 
@@ -797,23 +802,20 @@ async def test_require_active_subscription_can_add_false_does_not_block(
     user.current_subscription = sub
     user_adapter.register.return_value = (user, False)
 
-    # Даже если лимит слотов забит до отказа, он не должен иметь значения —
-    # панельная выдача не завязана на check_limit.
     api_adapter.check_limit.return_value = SVPNCheckLimitResponse(
         can_add=False,
         limit=1,
         current=1,
     )
 
-    result_user, result_sub = await service._require_active_subscription(tg_user)
+    with pytest.raises(VPNLimitError):
+        await service._require_slot_and_subscription(tg_user)
 
-    assert result_user is user
-    assert result_sub is sub
-    api_adapter.check_limit.assert_not_called()
+    api_adapter.check_limit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_require_active_subscription_no_subscription_raises(mocker, tg_user):
+async def test_require_slot_and_subscription_no_subscription_raises(mocker, tg_user):
     """current_subscription is None -> SubscriptionNotFoundError."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -828,13 +830,15 @@ async def test_require_active_subscription_no_subscription_raises(mocker, tg_use
     user_adapter.register.return_value = (user, False)
 
     with pytest.raises(SubscriptionNotFoundError):
-        await service._require_active_subscription(tg_user)
+        await service._require_slot_and_subscription(tg_user)
 
+    # Подписка проверяется раньше слота: причина отказа не должна зависеть
+    # от того, какой гейт сработал первым (#426).
     api_adapter.check_limit.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_require_active_subscription_inactive_raises(mocker, tg_user):
+async def test_require_slot_and_subscription_inactive_raises(mocker, tg_user):
     """current_subscription.is_active=False -> SubscriptionNotFoundError."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -853,13 +857,15 @@ async def test_require_active_subscription_inactive_raises(mocker, tg_user):
     user_adapter.register.return_value = (user, False)
 
     with pytest.raises(SubscriptionNotFoundError):
-        await service._require_active_subscription(tg_user)
+        await service._require_slot_and_subscription(tg_user)
 
+    # Подписка проверяется раньше слота: причина отказа не должна зависеть
+    # от того, какой гейт сработал первым (#426).
     api_adapter.check_limit.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_require_active_subscription_expired_end_date_raises(mocker, tg_user):
+async def test_require_slot_and_subscription_expired_end_date_raises(mocker, tg_user):
     """is_active=True, но end_date в прошлом (tz-aware) -> SubscriptionNotFoundError."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -878,8 +884,10 @@ async def test_require_active_subscription_expired_end_date_raises(mocker, tg_us
     user_adapter.register.return_value = (user, False)
 
     with pytest.raises(SubscriptionNotFoundError):
-        await service._require_active_subscription(tg_user)
+        await service._require_slot_and_subscription(tg_user)
 
+    # Подписка проверяется раньше слота: причина отказа не должна зависеть
+    # от того, какой гейт сработал первым (#426).
     api_adapter.check_limit.assert_not_called()
 
 
@@ -1381,7 +1389,7 @@ async def test_generate_remnawave_subscription_admin_uses_admin_tier(
     )
     mocker.patch.object(
         service,
-        "_require_active_subscription",
+        "_require_slot_and_subscription",
         return_value=(user, user.current_subscription),
     )
     remnawave.add_new_config.return_value = ({"remnawave": ["42"]}, "https://sub/x")
