@@ -120,30 +120,30 @@ amnezia_enabled = true
 # админке нужно показать страну таких записей. Только отображение, никаких
 # хостов и учётных данных. Ключ не должен пересекаться с [vpn.nodes] (см.
 # api/tests/unit/test_vpn_locations_config.py).
-[vpn.legacy_nodes.fr]
-location_prefix = "FR"
-flag = "🇫🇷"
-country = "Франция (Париж)"
-
-[vpn.legacy_nodes.fi]
-location_prefix = "FI"
-flag = "🇫🇮"
-country = "Финляндия"
-
-[vpn.legacy_nodes.waw]
-location_prefix = "WAW"
-flag = "🇵🇱"
-country = "Польша (Варшава)"
-
-[vpn.legacy_nodes.dk]
-location_prefix = "DK"
-flag = "🇩🇰"
-country = "Дания (Копенгаген)"
-
-[vpn.legacy_nodes.sto]
-location_prefix = "STO"
-flag = "🇸🇪"
-country = "Швеция (Стокгольм)"
+#[vpn.legacy_nodes.fr]
+#location_prefix = "FR"
+#flag = "🇫🇷"
+#country = "Франция (Париж)"
+#
+#[vpn.legacy_nodes.fi]
+#location_prefix = "FI"
+#flag = "🇫🇮"
+#country = "Финляндия"
+#
+#[vpn.legacy_nodes.waw]
+#location_prefix = "WAW"
+#flag = "🇵🇱"
+#country = "Польша (Варшава)"
+#
+#[vpn.legacy_nodes.dk]
+#location_prefix = "DK"
+#flag = "🇩🇰"
+#country = "Дания (Копенгаген)"
+#
+#[vpn.legacy_nodes.sto]
+#location_prefix = "STO"
+#flag = "🇸🇪"
+#country = "Швеция (Стокгольм)"
 
 # === REMNAWAVE ===
 [remnawave]
@@ -152,6 +152,9 @@ api_port = 443
 api_scheme = "https"
 api_prefix = "/api"
 enabled = true
+# Протоколы, раскатанные на серверах панели — пишутся в VPNConfig.protocol
+# при выдаче подписки (см. RemnawaveSettings.protocols, #442)
+protocols = ["vless_reality_tcp", "vless_reality_xhttp"]
 
 [remnawave.squads]
 admin = ["e64fe59d-e4f6-493f-9ed5-f63d836ea771"]

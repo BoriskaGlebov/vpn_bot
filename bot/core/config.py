@@ -24,6 +24,7 @@ from bot.app_error.base_error import ProxyNotConfiguredError, VPNNodeNotFoundErr
 from shared.config.app_config import SettingsApp, SettingsCommon, load_toml_config
 from shared.config.db_config import RedisSettings
 from shared.config.logger_config import LoggerConfig
+from shared.enums.vpn_enum import VPNProtocol
 from shared.vpn.locations import NodeDisplay
 
 __all__ = ["logger", "settings_bot", "bot", "dp"]
@@ -458,6 +459,12 @@ class RemnawaveSettings(SettingsCommon):
             по ключу уровня подписки (например, "standard"/"premium").
         tier_map (dict[str, str]): Соответствие значения `SubscriptionType`
             (см. `REMNAWAVE_SUBSCRIPTION_TIERS`) ключу в `squads`.
+        protocols (list[VPNProtocol]): Протоколы, которые раскатаны на
+            серверах панели. Пишутся в `VPNConfig.protocol` при выдаче
+            подписки — панель про них не спрашиваем: лишний запрос ради поля,
+            нужного только для отображения в админке, добавил бы точку отказа
+            в выдачу (#442). Один и тот же набор на всех серверах панели,
+            поэтому это настройка панели, а не ноды.
         enabled (bool): Интеграция включена. При `False` (или отсутствии
             секции `[remnawave]` в конфиге — тогда `Settings.remnawave`
             равен `None`) бот стартует без Remnawave.
@@ -472,6 +479,10 @@ class RemnawaveSettings(SettingsCommon):
     extra_headers: dict[str, str] = {}
     squads: dict[str, list[UUID]]
     tier_map: dict[str, str]
+    protocols: list[VPNProtocol] = [
+        VPNProtocol.VLESS_REALITY_TCP,
+        VPNProtocol.VLESS_REALITY_XHTTP,
+    ]
     enabled: bool = False
 
     model_config = SettingsConfigDict(env_prefix="REMNAWAVE_")

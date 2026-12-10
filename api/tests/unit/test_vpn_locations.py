@@ -1,7 +1,13 @@
-"""Резолв страны VPN-ноды по имени (#383, #441)."""
+"""Резолв страны VPN-ноды по имени (#383, #441) и локации конфига (#442)."""
 
 from api.core.config import settings_api
-from api.vpn.locations import UNKNOWN_NODE_COUNTRY, resolve_country
+from api.vpn.locations import (
+    REMNAWAVE_LOCATION,
+    UNKNOWN_NODE_COUNTRY,
+    resolve_country,
+    resolve_location,
+)
+from shared.enums.vpn_enum import VPNBackend
 from shared.vpn.locations import NodeDisplay
 
 
@@ -39,3 +45,39 @@ def test_resolve_country_empty_display_returns_safe_default(monkeypatch):
     monkeypatch.setattr(settings_api, "vpn_node_display", {"empty": NodeDisplay()})
 
     assert resolve_country("empty") == UNKNOWN_NODE_COUNTRY
+
+
+def test_resolve_location_remnawave_ignores_node_name(monkeypatch):
+    """Remnawave-подписка покрывает все локации тира, нода на записи не хранится."""
+    monkeypatch.setattr(settings_api, "vpn_node_display", {})
+
+    assert resolve_location(VPNBackend.REMNAWAVE, None) == REMNAWAVE_LOCATION
+
+
+def test_resolve_location_remnawave_ignores_node_name_even_if_set(monkeypatch):
+    """Даже если `node_name` почему-то заполнен, Remnawave всё равно «все локации»."""
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"fr": NodeDisplay(flag="🇫🇷", country="Франция (Париж)")},
+    )
+
+    assert resolve_location(VPNBackend.REMNAWAVE, "fr") == REMNAWAVE_LOCATION
+
+
+def test_resolve_location_amnezia_known_node_returns_country_with_flag(monkeypatch):
+    """Amnezia-конфиг с известной нодой — страна с флагом, как и `resolve_country`."""
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"fr": NodeDisplay(flag="🇫🇷", country="Франция (Париж)")},
+    )
+
+    assert resolve_location(VPNBackend.AMNEZIA, "fr") == "🇫🇷 Франция (Париж)"
+
+
+def test_resolve_location_unknown_backend_and_node_returns_safe_default(monkeypatch):
+    """Бэкенд не Remnawave и нода неизвестна — безопасная заглушка, а не исключение."""
+    monkeypatch.setattr(settings_api, "vpn_node_display", {})
+
+    assert resolve_location(None, "unknown-node") == UNKNOWN_NODE_COUNTRY
