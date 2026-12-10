@@ -31,8 +31,13 @@ from shared.enums.vpn_enum import VPNBackend, VPNProtocol
 ssh_lock = asyncio.Lock()
 remnawave_lock = asyncio.Lock()
 
-# HWID-лимит на один Remnawave-конфиг: запас на переустановку клиента без замены
-# конфига (первый HWID держится до явного сброса на панели).
+# HWID-лимит на один Remnawave-конфиг. Именно 2, а не 1: пользователь
+# получает конфиг на телефоне, а потом переносит ту же ссылку на компьютер —
+# панель считает это двумя устройствами, и при лимите 1 перенос молча ломался
+# бы (на телефоне проверил, на компьютере уже не работает). Запас на
+# переустановку клиента здесь же: первый HWID держится до явного сброса на
+# панели. Число конфигов при этом ограничено слотовым лимитом тарифа
+# (`DEVICE_LIMITS`), один конфиг = один слот.
 REMNAWAVE_DEVICE_LIMIT = 2
 
 SSHClientFactory = Callable[
@@ -120,22 +125,8 @@ class VPNService:
         self.user_adapter = user_adapter
         self.remnawave = remnawave
 
-    async def _limit_and_user_inf(self, tg_user: TGUser) -> SUserOut:
-        """Проверяет лимит пользователя и возвращает пользователя из БД.
-
-        Args:
-            tg_user (TGUser): Telegram-пользователь.
-
-        Raises
-            VPNLimitError: Если пользователь достиг лимита конфигураций.
-
-        Returns
-            SUserOut: Объект пользователя из БД.
-
-        """
-        logger.debug("Проверка лимитов пользователя tg_id={}", tg_user.id)
-
-        limit = await self.api_adapter.check_limit(tg_id=tg_user.id)
+    async def _register(self, tg_user: TGUser) -> SUserOut:
+        """Регистрирует пользователя в `api/` и возвращает его запись."""
         user, _ = await self.user_adapter.register(
             SUser(
                 telegram_id=tg_user.id,
@@ -144,7 +135,21 @@ class VPNService:
                 last_name=tg_user.last_name,
             )
         )
+        return user
 
+    async def _enforce_config_limit(self, user: SUserOut) -> None:
+        """Требует свободный слот конфига по тарифу пользователя.
+
+        Args:
+            user: Пользователь из `api/`.
+
+        Raises
+            VPNLimitError: Если лимит конфигов тарифа уже исчерпан.
+
+        """
+        logger.debug("Проверка лимитов пользователя tg_id={}", user.telegram_id)
+
+        limit = await self.api_adapter.check_limit(tg_id=user.telegram_id)
         if not limit.can_add:
             logger.warning(
                 "Превышен лимит конфигов tg_id={} limit={}",
@@ -158,24 +163,46 @@ class VPNService:
                 username=user.username or "",
             )
 
-        logger.debug("Лимит ок tg_id={}", tg_user.id)
+        logger.debug("Лимит ок tg_id={}", user.telegram_id)
+
+    async def _limit_and_user_inf(self, tg_user: TGUser) -> SUserOut:
+        """Проверяет лимит пользователя и возвращает пользователя из БД.
+
+        Args:
+            tg_user (TGUser): Telegram-пользователь.
+
+        Raises
+            VPNLimitError: Если пользователь достиг лимита конфигураций.
+
+        Returns
+            SUserOut: Объект пользователя из БД.
+
+        """
+        user = await self._register(tg_user)
+        await self._enforce_config_limit(user)
         return user
 
-    # TODO(#426): временный метод на период переезда — убрать/переосмыслить
-    # после вывода Amnezia-нод.
-    async def _require_active_subscription(
+    async def _require_slot_and_subscription(
         self, tg_user: TGUser
     ) -> tuple[SUserOut, SSubscriptionOut]:
-        """Регистрирует пользователя и требует действующую подписку — БЕЗ лимита слотов.
+        """Требует свободный слот конфига И действующую подписку.
 
-        Панельная (Remnawave) выдача, в отличие от `_limit_and_user_inf`,
-        НАМЕРЕННО не вызывает `check_limit`: девайс-лимит обеспечивает сама
-        панель через `hwidDeviceLimit` (по HWID), а слотовый учёт в окне
-        миграции только мешал бы — пользователь с уже забитыми Amnezia-
-        слотами иначе не смог бы перевыпустить Remnawave-ссылку и остался бы
-        на ноде, которую гасим (#373). Поэтому единственный гейт здесь —
-        наличие действующей (активной и не истёкшей) подписки: доступ
-        неоплатившему всё равно не выдаём.
+        Слотовый лимит (`_limit_and_user_inf`) применяется к панельной выдаче
+        так же, как к Amnezia: одна подписка Remnawave считается одним
+        конфигом, несмотря на то что покрывает все локации сразу. На окно
+        миграции лимит здесь обходился — пользователь с забитыми 3x-ui-слотами
+        иначе не смог бы перевыпустить ссылку на ноде, которую гасили (#373).
+        Конфигов `backend='xray'` в БД больше нет, обход снят (#426).
+
+        Проверка подписки своя, а не из `check_limit`: нужен не только флаг
+        `is_active` (его снимает планировщик, он может устареть), но и сверка
+        `end_date` с текущим моментом — иначе истёкшая подписка успеет
+        получить доступ до следующего прогона планировщика.
+
+        Порядок гейтов — подписка, затем слот: `check_limit` на стороне `api/`
+        сам падает `SubscriptionNotFoundError` у пользователя без активной
+        подписки (см. `VPNConfigDAO.get_limit_status`), и без явной проверки
+        причина отказа зависела бы от того, какой гейт сработал первым.
 
         Args:
             tg_user: Telegram-пользователь.
@@ -185,18 +212,12 @@ class VPNService:
                 действующая подписка.
 
         Raises
+            VPNLimitError: Достигнут лимит конфигов тарифа.
             SubscriptionNotFoundError: Нет активной подписки либо её срок
                 уже истёк.
 
         """
-        user, _ = await self.user_adapter.register(
-            SUser(
-                telegram_id=tg_user.id,
-                username=tg_user.username,
-                first_name=tg_user.first_name,
-                last_name=tg_user.last_name,
-            )
-        )
+        user = await self._register(tg_user)
 
         sub = user.current_subscription
         if sub is None or not sub.is_active:
@@ -207,6 +228,7 @@ class VPNService:
         if end is not None and end <= now:
             raise SubscriptionNotFoundError(tg_id=tg_user.id)
 
+        await self._enforce_config_limit(user)
         return user, sub
 
     async def generate_user_config(
@@ -398,16 +420,16 @@ class VPNService:
         Модель: один клик пользователя = один новый юзер на панели = одна
         строка `VPNConfig` в БД. Повторное нажатие кнопки даёт **новый**
         subscription URL под новое устройство — переиспользования URL между
-        устройствами нет, лимит HWID на каждом конфиге — `REMNAWAVE_DEVICE_LIMIT`.
-        Слотовый `check_limit` здесь НЕ применяется (в отличие от Amnezia):
-        девайс-лимит обеспечивает сама панель по HWID, а слотовый учёт в окне
-        миграции мешал бы перевыпуску ссылки — см. `_require_active_subscription`
-        и #373.
+        устройствами нет, лимит HWID на каждом конфиге —
+        `REMNAWAVE_DEVICE_LIMIT`. Слотовый лимит тарифа применяется так же,
+        как к Amnezia: одна подписка считается одним конфигом, несмотря на то
+        что покрывает все локации сразу (#426).
 
         Алгоритм работы:
             1. Проверяет, что интеграция Remnawave включена.
-            2. Через `_require_active_subscription` регистрирует пользователя и
-               требует действующую подписку (БЕЗ проверки лимита слотов).
+            2. Через `_require_slot_and_subscription` регистрирует
+               пользователя, проверяет лимит конфигов тарифа и требует
+               действующую подписку.
             3. Определяет `sub_type` (`_remnawave_tier`: для `admin_ids` —
                `admin`, иначе `current_subscription.type`), `expires_at`
                из `end_date` (`None` → бессрочная).
@@ -426,6 +448,7 @@ class VPNService:
 
         Raises
             AppError: Если Remnawave не настроен (`remnawave=None`).
+            VPNLimitError: Если достигнут лимит конфигов тарифа.
             SubscriptionNotFoundError: Если у пользователя нет активной
                 подписки или её срок уже истёк.
             APIClientError: При ошибке сохранения конфигурации в БД
@@ -438,7 +461,7 @@ class VPNService:
 
         logger.info("Генерация Remnawave tg_id={}", tg_user.id)
 
-        user, sub = await self._require_active_subscription(tg_user)
+        user, sub = await self._require_slot_and_subscription(tg_user)
 
         end = subscription_end_aware(sub)
 
