@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,6 +42,13 @@ class RemnawaveAdapter:
     """
 
     UNLIMITED_EXPIRE_AT = datetime(2099, 12, 31, tzinfo=UTC)
+
+    # Сколько PATCH-ов к панели держим одновременно при продлении. Продление
+    # линейно по числу конфигов пользователя (капа на них пока нет, см. #426)
+    # и идёт в обработчике платёжного вебхука — последовательный цикл там
+    # копил задержку. Лимит, а не безлимитный gather: панель за
+    # reverse-proxy, заливать её пачкой запросов на каждую оплату незачем.
+    EXPIRY_UPDATE_CONCURRENCY = 5
 
     def __init__(
         self,
@@ -144,23 +152,6 @@ class RemnawaveAdapter:
             raise RemnawaveRequestError(
                 action=f"{method} {path}", reason=str(exc), status_code=502
             ) from exc
-
-    async def _get_user_by_id(self, user_id: int) -> RemnawaveUserResponse | None:
-        """Находит пользователя панели по его числовому `id`.
-
-        Args:
-            user_id: Идентификатор пользователя на панели.
-
-        Returns
-            RemnawaveUserResponse | None: Данные пользователя, либо `None`,
-                если пользователь не найден.
-
-        """
-        try:
-            data, _ = await self._request("GET", f"{self.prefix}/users/{user_id}")
-        except RemnawaveUserNotFoundError:
-            return None
-        return RemnawaveUserEnvelope.model_validate(data).response
 
     async def _create_user(self, payload: RemnawaveUserCreate) -> RemnawaveUserResponse:
         """Создаёт пользователя на панели.
@@ -300,21 +291,85 @@ class RemnawaveAdapter:
         """
         return await self._set_users_expiry(config_ids, self.UNLIMITED_EXPIRE_AT)
 
+    @staticmethod
+    def _panel_id(config_id: str) -> int:
+        """Разбирает `config_id` в числовой `id` пользователя панели.
+
+        Args:
+            config_id: Значение из `VPNConfig.config_ids`.
+
+        Returns
+            int: Идентификатор пользователя на панели.
+
+        Raises
+            RemnawaveError: Если значение не число. Без этого нечисловой
+                `config_id` в БД давал `ValueError` мимо обработчиков
+                панельных ошибок (#431).
+
+        """
+        try:
+            return int(config_id)
+        except (TypeError, ValueError) as exc:
+            raise RemnawaveError(
+                message=f"Некорректный id пользователя панели: {config_id!r}",
+                details={"config_id": config_id},
+            ) from exc
+
     async def _set_users_expiry(
         self, config_ids: list[str], expire_at: datetime
     ) -> list[str]:
-        """Находит пользователей по `id` и проставляет им `expireAt`.
+        """Проставляет `expireAt` пользователям панели по их `config_id`.
 
         Общая часть `extend_config` и `set_unlimited_config`, различающихся
         только значением `expireAt`.
+
+        Запрос на конфиг один, а не два: раньше перед `PATCH` шёл `GET`,
+        чтобы убедиться в существовании пользователя и взять его `id` — но
+        `id` и есть `config_id`, а отсутствие пользователя `PATCH` сообщает
+        сам (404 → `RemnawaveUserNotFoundError`), см. #431. Обновления идут
+        параллельно с лимитом `EXPIRY_UPDATE_CONCURRENCY`.
+
+        Батч-эндпоинт панели (`POST /api/users/bulk/update`) сознательно не
+        используется: он отвечает агрегированно и выполняется в фоне, то есть
+        «какие именно конфиги обновились» и «пользователя на панели нет —
+        пропускаем» из ответа уже не узнать, а в платёжном пути молчаливое
+        «ок» хуже честного пропуска.
+
+        Args:
+            config_ids: Числовые id пользователей панели (в виде строк).
+            expire_at: Новый момент окончания действия.
+
+        Returns
+            list[str]: `config_id`, которые реально были обновлены.
+
+        Raises
+            RemnawaveError: Первая ошибка панели, если хотя бы одно
+                обновление не удалось (остальные к этому моменту уже
+                завершены — частичное обновление было и при
+                последовательном цикле).
+
         """
-        updated: list[str] = []
-        for config_id in config_ids:
-            user = await self._get_user_by_id(int(config_id))
-            if user is None:
-                continue
-            await self._patch_user(RemnawaveUserUpdate(id=user.id, expire_at=expire_at))
-            updated.append(config_id)
+        semaphore = asyncio.Semaphore(self.EXPIRY_UPDATE_CONCURRENCY)
+
+        async def update_one(config_id: str) -> str | None:
+            async with semaphore:
+                try:
+                    await self._patch_user(
+                        RemnawaveUserUpdate(
+                            id=self._panel_id(config_id), expire_at=expire_at
+                        )
+                    )
+                except RemnawaveUserNotFoundError:
+                    return None
+            return config_id
+
+        results = await asyncio.gather(
+            *(update_one(config_id) for config_id in config_ids),
+            return_exceptions=True,
+        )
+
+        updated = [result for result in results if isinstance(result, str)]
+        failures = [result for result in results if isinstance(result, BaseException)]
 
         logger.info(
             "Обновлён expireAt для {} из {} конфигураций Remnawave ({})",
@@ -322,6 +377,9 @@ class RemnawaveAdapter:
             len(config_ids),
             updated,
         )
+
+        if failures:
+            raise failures[0]
         return updated
 
     async def set_tier(self, config_id: str, sub_type: str) -> None:
@@ -342,7 +400,7 @@ class RemnawaveAdapter:
         squads = self._squads_for_tier(sub_type)
         await self._patch_user(
             RemnawaveUserUpdate(
-                id=int(config_id),
+                id=self._panel_id(config_id),
                 active_internal_squads=squads,
                 tag=sub_type.upper(),
             )

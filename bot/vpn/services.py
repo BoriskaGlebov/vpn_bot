@@ -764,10 +764,15 @@ class VPNService:
         if not config_ids:
             return []
 
-        async with remnawave_lock:
-            if end is None:
-                return await self.remnawave.set_unlimited_config(config_ids)
-            return await self.remnawave.extend_config(config_ids, end)
+        # Без remnawave_lock: он сериализовал продления РАЗНЫХ пользователей
+        # между собой, хотя общего ресурса у них нет — каждый PATCH трогает
+        # своего пользователя панели и идемпотентен. Продление идёт из
+        # обработчика платёжного вебхука, и очередь из чужих оплат там
+        # только копила задержку (#431). Параллелизм внутри одного
+        # пользователя ограничен в адаптере.
+        if end is None:
+            return await self.remnawave.set_unlimited_config(config_ids)
+        return await self.remnawave.extend_config(config_ids, end)
 
     async def delete_user_config(self, tg_id: int, config: SVPNConfigOut) -> bool:
         """Удаляет конфиг пользователя из внешнего сервиса и из БД.

@@ -22,6 +22,7 @@ from bot.scheduler.schemas import (
     UserNotifyEventSchema,
 )
 from bot.scheduler.services import SchedulerBotService
+from bot.vpn.services import ssh_lock
 from bot.vpn.utils.amnezia_wg import AsyncSSHClientWG
 from shared.enums.vpn_enum import VPNBackend
 
@@ -583,3 +584,51 @@ async def test_check_all_with_delete_event_multiple_configs_keep_own_reason(
         and "Нода/сервер выведен из эксплуатации" in text
         for text in sent_texts
     )
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_remnawave_does_not_hold_ssh_lock(
+    service, mocker
+):
+    """Удаление на панели Remnawave идёт по HTTP и ssh_lock не держит (#430)."""
+    lock_states = []
+
+    async def remember_lock_state(cfg):
+        lock_states.append(ssh_lock.locked())
+        return DeleteStatus.DELETED
+
+    cfg = MagicMock(
+        backend=VPNBackend.REMNAWAVE, config_ids=["42"], file_name="rw_user_123"
+    )
+    mocker.patch.object(
+        service,
+        "_delete_from_remnawave",
+        new=AsyncMock(side_effect=remember_lock_state),
+    )
+    mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+
+    await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert lock_states == [False]
+    assert not ssh_lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_ssh_branch_still_holds_ssh_lock(service, mocker):
+    """SSH-ветка по-прежнему под ssh_lock — лок охраняет именно доступ к нодам."""
+    lock_states = []
+
+    async def remember_lock_state(cfg):
+        lock_states.append(ssh_lock.locked())
+        return DeleteStatus.DELETED
+
+    cfg = MagicMock(backend=VPNBackend.AMNEZIA, config_ids=None, file_name="wg.conf")
+    mocker.patch.object(
+        service, "_delete_from_ssh", new=AsyncMock(side_effect=remember_lock_state)
+    )
+    mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+
+    await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert lock_states == [True]
+    assert not ssh_lock.locked()
