@@ -308,8 +308,8 @@ class PaymentWebhookService:
                 )
             # Через subscription_service, а не payment_service напрямую: она
             # после подтверждения транзакции и продления подписки в БД ещё
-            # продлевает XRay-конфиги пользователя на панелях 3x-ui (см.
-            # `SubscriptionService._extend_xray_after_payment`).
+            # приводит Remnawave-конфиги пользователя к оплаченному
+            # состоянию (см. `SubscriptionService._apply_remnawave_after_payment`).
             confirm = await self.subscription_service.webhook_confirm_transaction(tx.id)
             logger.info(
                 "Платёж подтверждён: transaction_id={} tg_id={} amount={}",

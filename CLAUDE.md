@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project overview
 
 VPN Boriska Bot — a Telegram bot + internal HTTP API for selling/managing VPN access
-(Amnezia/WireGuard, XRay/3x-ui and Remnawave), subscriptions, referrals, and an MTProto proxy (telemt).
+(Amnezia/WireGuard and Remnawave), subscriptions, referrals, and an MTProto proxy (telemt).
 Comments, docstrings, and commit messages in this repo are written in Russian; match that
 convention when editing existing files.
 
@@ -14,7 +14,7 @@ Three independently-runnable services live in one repo:
 - `api/` — internal FastAPI app + **SQLAdmin** admin UI. This is the only service that talks to Postgres directly. Entry point `api/main.py`, served on port 8089 under root path `/api`.
 - `ai_service/` — optional AI/LLM service (Yandex AI Studio + LangChain + pgvector), currently mostly disabled/WIP (see commented-out `ai` router wiring in `bot/main.py`).
 
-`shared/` holds code used by more than one service: pydantic-settings config loaders (`shared/config/`), Redis/HTTPX client interfaces (`shared/interfaces/`), and enums.
+`shared/` holds code used by more than one service: pydantic-settings config loaders (`shared/config/`), Redis/HTTPX client interfaces (`shared/interfaces/`), enums, and VPN-node display formatting (`shared/vpn/locations.py` — flag/country/prefix come from the `[vpn.nodes]`/`[vpn.legacy_nodes]` TOML sections that both services read; there is no node→country map in code).
 
 ## Commands
 
@@ -83,7 +83,7 @@ credentials, VPN nodes), so they are **not** merged with each other — a settin
 present, is deep-merged on top of whichever stage file was selected, for any stage (personal
 local overrides). Plus `.env` / `.env.dev` / `.env.local` (later files override earlier ones).
 Unknown `.env` keys are silently ignored. See `README.md` for the full environment variable
-reference (proxy/XRay/DB/Redis/S3/AI groups) — it's kept current and shouldn't be duplicated
+reference (proxy/DB/Redis/S3/AI groups) — it's kept current and shouldn't be duplicated
 here.
 
 ## Architecture
@@ -102,9 +102,9 @@ schemas.py  pydantic request/response models for the adapter <-> api boundary
 ```
 
 The bot process never talks to Postgres directly — all persistence goes through HTTP calls
-to the `api/` service via `bot/integrations/api_client.py` (`APIClient`). VPN/XRay panel calls
+to the `api/` service via `bot/integrations/api_client.py` (`APIClient`). VPN panel calls
 go through the same `APIClient` abstraction, just pointed at the panel host instead of the
-internal API (see `ThreeXUIAdapter` in `bot/vpn/utils/x_ray_config.py`).
+internal API (see `RemnawaveAdapter` in `bot/vpn/utils/remnawave/adapter.py`).
 
 `bot/core/container.py` (`Container`) is the composition root: it constructs the shared
 `RedisClient`/`APIClient`, then adapters, then services, then wires them into each `*Router`
@@ -158,13 +158,15 @@ via `bot/scheduler/utils/scheduler_cron.py`; it drives subscription expiry remin
 
 ### VPN backends
 
-Three VPN backends are supported side by side: Amnezia/WireGuard (config generation and SSH-based
-management in `bot/vpn/utils/amnezia_*.py`), XRay/3x-ui (panel automation in
-`bot/vpn/utils/x_ray_config.py`, `ThreeXUIAdapter` + `XRayRegistry`), and Remnawave
-(`RemnawaveAdapter` in `bot/vpn/utils/remnawave/`). `XRayRegistry` is built once
-in `Container.__init__` from `settings_bot.vpn.nodes` (one `APIClient`+adapter per configured
-node/panel); the Remnawave adapter is built once (a single panel, not a registry) behind the
-`settings_bot.remnawave.enabled` flag. Unlike 3x-ui (a panel per node, inbound-based), Remnawave is
-one panel whose access unit is a single panel user (`id`/`shortUuid`): locations are expressed as
-`activeInternalSquads` (squads by tier, see `[remnawave]` `tier_map`), auth is a persistent Bearer
-token, and the panel returns a ready `subscriptionUrl` instead of the bot assembling the link.
+Two VPN backends are supported side by side: Amnezia/WireGuard (config generation and SSH-based
+management in `bot/vpn/utils/amnezia_*.py`, one node per location) and Remnawave
+(`RemnawaveAdapter` in `bot/vpn/utils/remnawave/`, built once in `Container.__init__` behind the
+`settings_bot.remnawave.enabled` flag — a single panel, not a registry). Remnawave's access unit
+is one panel user (`id`/`shortUuid`): locations are expressed as `activeInternalSquads` (squads by
+tier, see `[remnawave]` `tier_map`), auth is a persistent Bearer token, and the panel returns a
+ready `subscriptionUrl` instead of the bot assembling the link.
+
+A third backend, XRay/3x-ui, was removed in #380 after the migration to Remnawave — if you find
+leftover mentions of `ThreeXUIAdapter`/`XRayRegistry`/`[vpn.nodes.*.xray]`, they are stale. Note
+that `VPNProtocol.VLESS_REALITY_TCP`/`_XHTTP` are NOT 3x-ui leftovers: Remnawave serves the same
+protocols.

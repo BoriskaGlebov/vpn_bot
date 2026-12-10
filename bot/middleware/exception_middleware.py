@@ -70,7 +70,6 @@ _SAFE_USER_FACING_CODES: frozenset[str] = frozenset(
         "device_empty_media",
         "device_instruction_mismatch",
         "vpn_node_not_found",
-        "xray_not_configured",
         "proxy_not_configured",
         "news_recipients_fetch_error",
         "transaction_id_missing",

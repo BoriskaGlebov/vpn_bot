@@ -128,64 +128,6 @@ def test_all_standard_nodes_disabled_raises():
         )
 
 
-def test_xray_available_property():
-    """xray_available учитывает наличие секции и флаг enabled."""
-    from bot.core.config import VPNNode
-
-    node_no_xray = VPNNode(host="h", username="u", container="c")
-    assert node_no_xray.xray_available is False
-
-    node_xray_on = VPNNode(
-        host="h",
-        username="u",
-        container="c",
-        xray={
-            "host": "x",
-            "panel_prefix": "p",
-            "subscription_prefix": "s",
-            "panel_port": 1,
-            "subscription_port": 2,
-            "username": "a",
-            "password": "b",
-        },
-    )
-    assert node_xray_on.xray_available is True
-
-    node_xray_off = VPNNode(
-        host="h",
-        username="u",
-        container="c",
-        xray={
-            "host": "x",
-            "panel_prefix": "p",
-            "subscription_prefix": "s",
-            "panel_port": 1,
-            "subscription_port": 2,
-            "username": "a",
-            "password": "b",
-            "enabled": False,
-        },
-    )
-    assert node_xray_off.xray_available is False
-
-    node_xray_decommissioned = VPNNode(
-        host="h",
-        username="u",
-        container="c",
-        xray={
-            "host": "x",
-            "panel_prefix": "p",
-            "subscription_prefix": "s",
-            "panel_port": 1,
-            "subscription_port": 2,
-            "username": "a",
-            "password": "b",
-            "decommissioned": True,
-        },
-    )
-    assert node_xray_decommissioned.xray_available is False
-
-
 def test_amnezia_available_property():
     """amnezia_available отражает флаг amnezia_enabled."""
     from bot.core.config import VPNNode
@@ -205,4 +147,3 @@ def test_backward_compat_defaults_to_enabled():
     assert node.enabled is True
     assert node.amnezia_enabled is True
     assert node.amnezia_available is True
-    assert node.xray_available is False  # xray не сконфигурирован

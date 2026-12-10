@@ -29,9 +29,9 @@ def main_kb(
         builder.row(
             KeyboardButton(text=MainMenuText.PREMIUM.value),
         )
-        # Remnawave-подписка показывается перед XRay-локациями — это новый
+        # Remnawave-подписка показывается перед кнопками по странам — это новый
         # "флагманский" сценарий, который пользователь выбирает по умолчанию,
-        # а старые кнопки по странам остаются как запасной путь.
+        # а кнопки отдельных локаций (AmneziaWG) остаются как запасной путь.
         remnawave_enabled = (
             settings_bot.remnawave is not None and settings_bot.remnawave.enabled
         )
@@ -39,17 +39,10 @@ def main_kb(
             builder.row(KeyboardButton(text=MainMenuText.VPN_PRO.value))
         for location in settings_bot.vpn.standard_nodes():
             node = settings_bot.vpn.get(location)
-            buttons = []
             if node.amnezia_available:
-                buttons.append(
+                builder.add(
                     KeyboardButton(text=vpn_button_text(VPNBackend.AMNEZIA, location)),
                 )
-            if node.xray_available:
-                buttons.append(
-                    KeyboardButton(text=vpn_button_text(VPNBackend.XRAY, location))
-                )
-            if buttons:
-                builder.add(*buttons)
         # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому
         # количество первых "одиночных" строк зависит от того, была ли
         # добавлена кнопка `VPN Pro` (`PREMIUM` — всегда).

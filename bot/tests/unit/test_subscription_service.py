@@ -9,7 +9,6 @@ from bot.subscription.schemas import SSubscriptionCheck, SSubscriptionInfo, SVPN
 from bot.subscription.services import SubscriptionService
 from bot.users.schemas import SUserOut
 from bot.utils.formatting import format_vpn_location
-from bot.vpn.utils.x_ray_exceptions import ThreeXUIRequestError
 from shared.enums.admin_enum import RoleEnum
 from shared.enums.subscription_enum import TrialStatus
 
@@ -78,9 +77,10 @@ async def test_activate_paid_subscription(service, adapter_mock, user_out):
 
 
 @pytest.mark.asyncio
-async def test_confirm_transaction_extends_xray(
+async def test_confirm_transaction_applies_remnawave_after_payment(
     service, moc_payment_adapter, mock_vpn_service, user_out
 ):
+    """Подтверждение транзакции продлевает Remnawave-конфиги пользователя."""
     confirm_result = SimpleNamespace(
         transaction_res=Mock(), subscription_res=user_out, referral_res=Mock()
     )
@@ -92,15 +92,17 @@ async def test_confirm_transaction_extends_xray(
     moc_payment_adapter.confirm_transaction.assert_awaited_once_with(
         transaction_id="tx-1"
     )
-    mock_vpn_service.extend_user_xray_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
         user=user_out
     )
+    mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
 
 
 @pytest.mark.asyncio
-async def test_webhook_confirm_transaction_extends_xray(
+async def test_webhook_confirm_transaction_applies_remnawave_after_payment(
     service, moc_payment_adapter, mock_vpn_service, user_out
 ):
+    """Подтверждение транзакции по вебхуку продлевает Remnawave-конфиги пользователя."""
     confirm_result = SimpleNamespace(
         transaction_res=Mock(), subscription_res=user_out, referral_res=Mock()
     )
@@ -112,23 +114,22 @@ async def test_webhook_confirm_transaction_extends_xray(
     moc_payment_adapter.webhook_confirm_transaction.assert_awaited_once_with(
         transaction_id="tx-2"
     )
-    mock_vpn_service.extend_user_xray_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
         user=user_out
     )
+    mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
 
 
 @pytest.mark.asyncio
-async def test_confirm_transaction_xray_error_does_not_break_payment_flow(
+async def test_confirm_transaction_remnawave_error_does_not_break_payment_flow(
     service, moc_payment_adapter, mock_vpn_service, user_out
 ):
-    """Ошибка продления на 3x-ui не должна ломать уже подтверждённую оплату."""
+    """Ошибка применения оплаты к Remnawave не должна ломать уже подтверждённую оплату."""
     confirm_result = SimpleNamespace(
         transaction_res=Mock(), subscription_res=user_out, referral_res=Mock()
     )
     moc_payment_adapter.confirm_transaction.return_value = confirm_result
-    mock_vpn_service.extend_user_xray_subscription.side_effect = ThreeXUIRequestError(
-        action="update_client", reason="boom"
-    )
+    mock_vpn_service.extend_user_remnawave_subscription.side_effect = PanelError("boom")
 
     result = await service.confirm_transaction(transaction_id="tx-1")
 
@@ -307,7 +308,7 @@ async def test_get_subscription_info_remnawave_config_shows_backend_label(mocker
 
 @pytest.mark.asyncio
 async def test_get_subscription_info_non_remnawave_config_shows_node_location(mocker):
-    """Конфиг с backend="xray" и реальной нодой -> локация рендерится как раньше
+    """Конфиг с backend="amnezia" и реальной нодой -> локация рендерится как раньше
     (через format_vpn_location), а не фирменной подписью бэкенда (#425).
     """
     api_adapter = mocker.AsyncMock()
@@ -325,7 +326,7 @@ async def test_get_subscription_info_non_remnawave_config_shows_node_location(mo
                 file_name="conf1",
                 node_name="sof",
                 created_at=datetime(2026, 1, 1),
-                backend="xray",
+                backend="amnezia",
             ),
         ],
         end_date=datetime(2026, 1, 1),

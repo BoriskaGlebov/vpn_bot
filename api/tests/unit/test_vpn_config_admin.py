@@ -91,8 +91,14 @@ def test_format_node_name_missing_value():
 
 
 def test_format_backend_known_value_renders_badge():
-    markup = format_backend(make_config(backend="xray"), "backend")
-    assert "XRay/VLESS" in str(markup)
+    markup = format_backend(make_config(backend="remnawave"), "backend")
+    assert "Remnawave" in str(markup)
+
+
+def test_format_backend_unknown_value_shown_as_is():
+    """Бэкенд вне `VPN_BACKEND_LABELS` показывается как есть, а не падает."""
+    markup = format_backend(make_config(backend="legacy-backend"), "backend")
+    assert "legacy-backend" in str(markup)
 
 
 def test_format_backend_missing_value():
@@ -105,7 +111,7 @@ def test_format_protocol_single_value_uses_human_label():
 
 
 def test_format_protocol_multiple_values_are_comma_separated():
-    """XRay-подписка хранит несколько inbound-протоколов через запятую."""
+    """Подписка панели хранит несколько протоколов через запятую."""
     config = make_config(protocol="vless_reality_tcp,vless_reality_xhttp")
     assert (
         format_protocol(config, "protocol") == "VLESS Reality TCP, VLESS Reality XHTTP"

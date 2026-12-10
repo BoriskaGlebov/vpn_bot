@@ -8,7 +8,6 @@ from shared.enums.vpn_enum import VPNBackend
 # внутри бэкенда) при том, что по смыслу выбирал именно VPNBackend.
 BACKEND_LABELS: dict[VPNBackend, str] = {
     VPNBackend.AMNEZIA: "AmneziaVPN",
-    VPNBackend.XRAY: "⚡ XRay Pro",
     VPNBackend.REMNAWAVE: "🚀 VPN Pro",
 }
 
@@ -24,7 +23,7 @@ def format_config_location(
     бэкендов — страна по ноде, как раньше.
 
     Args:
-        backend: Бэкенд конфига ("amnezia"/"xray"/"remnawave" или `None`
+        backend: Бэкенд конфига ("amnezia"/"remnawave" или `None`
             у старых записей).
         node_name: Имя ноды/локации конфига.
         short: Компактный вид для кнопок (прокидывается в

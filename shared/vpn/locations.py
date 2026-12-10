@@ -1,43 +1,86 @@
-"""Справочник «нода → страна», общий для bot/ и api/.
+"""Отображение VPN-локации: данные приходят из конфига, здесь только формат.
 
-Раньше одна и та же карта node_name → страна дублировалась в
-`bot/utils/formatting.py` и `api/vpn/locations.py` — два места для одного и
-того же факта. Источник истины теперь один, здесь.
+Раньше здесь лежала карта `node_name → страна`, а флаг той же ноды
+дублировался в `api/vpn/locations.py` — добавление одной ноды означало правку
+трёх мест, два из которых код (#441). Теперь флаг, страна и короткий префикс
+живут рядом с остальными параметрами ноды в `app_config*.toml`, а оба сервиса
+читают их через `extract_node_display`:
 
-Флаг сюда намеренно не входит: у `bot/` он приходит динамически из
-`settings_bot.vpn.nodes[node_name].flag` (настраивается в `app_config*.toml`
-без правок кода), а `api/` к этой секции настроек бота доступа не имеет
-(см. `api/vpn/locations.py`) — свести два источника флага в один значило бы
-либо захардкодить то, что у `bot/` сейчас конфигурируемо, либо не иметь
-флага у `api/` вовсе. Разошлись — пусть разойдутся явно, а не молча.
+- `bot/` — через `VPNNode.display` (`bot/core/config.py`);
+- `api/` — через `SettingsAPI.vpn_node_display` (`api/core/config.py`), который
+  разбирает тот же toml-словарь, что и бот.
+
+Секция `[vpn.legacy_nodes]` описывает ноды, выведенные из эксплуатации: их
+секции `[vpn.nodes]` удалены (доступов больше нет), но в БД остались
+`VPNConfig` с их `node_name`, и админке по-прежнему нужно показать страну.
 """
 
-NODE_COUNTRY_NAMES: dict[str, str] = {
-    "de": "Германия (Франкфурт)",
-    "fr": "Франция (Париж)",
-    "fi": "Финляндия",
-    "sof": "Болгария (София)",
-    "waw": "Польша (Варшава)",
-    "dk": "Дания (Копенгаген)",
-    "sto": "Швеция (Стокгольм)",
-}
+from typing import Any
+
+from pydantic import BaseModel
+
+NODES_SECTION = "nodes"
+LEGACY_NODES_SECTION = "legacy_nodes"
 
 
-def resolve_country_name(node_name: str | None, default: str) -> str:
-    """Определяет название страны ноды по её имени.
+class NodeDisplay(BaseModel):
+    """Как VPN-нода показывается пользователю.
 
-    Args:
-        node_name (str | None): Имя ноды (ключ `settings_bot.vpn.nodes`)
-            либо None.
-        default (str): Значение для неизвестной или отсутствующей ноды.
-            Не зафиксировано константой здесь: `bot/` и `api/` используют
-            разные дефолты (`location_prefix` ноды против "—"), это выбор
-            конкретного потребителя, а не общего справочника.
-
-    Returns
-        str: Название страны, либо `default`.
+    Attributes
+        flag (str): Флаг страны.
+        country (str): Название страны (при необходимости с городом).
+        location_prefix (str): Короткий префикс локации для кнопок, где место
+            ограничено лимитом Telegram (например, "FR", "SOF") — не ключ ноды
+            в `[vpn.nodes]`.
 
     """
-    if node_name is None:
-        return default
-    return NODE_COUNTRY_NAMES.get(node_name, default)
+
+    flag: str = ""
+    country: str = ""
+    location_prefix: str = ""
+
+    @property
+    def name(self) -> str:
+        """Название страны, с откатом на префикс локации, если оно не задано."""
+        return self.country or self.location_prefix
+
+    @property
+    def full(self) -> str:
+        """Полный вид "{флаг} {страна} ({префикс})" — для текста сообщений."""
+        return f"{self.flag} {self.name} ({self.location_prefix})"
+
+    @property
+    def short(self) -> str:
+        """Компактный вид "{флаг} {префикс}" — для кнопок."""
+        return f"{self.flag} {self.location_prefix}"
+
+    @property
+    def country_with_flag(self) -> str:
+        """Вид "{флаг} {страна}" — для колонки «Страна» в админке."""
+        return f"{self.flag} {self.name}" if self.flag else self.name
+
+
+def extract_node_display(raw_config: dict[str, Any]) -> dict[str, NodeDisplay]:
+    """Собирает карту `node_name → отображение` из сырого toml-словаря.
+
+    Читаются обе секции: `[vpn.nodes]` (живые ноды) и `[vpn.legacy_nodes]`
+    (выведенные из эксплуатации — только отображение, без доступов). Живая
+    нода приоритетнее: пересечение секций запрещено тестом конфига, но если
+    оно всё же появилось, источником истины остаётся действующая нода.
+
+    Args:
+        raw_config (dict[str, Any]): Конфиг в том виде, в каком его отдаёт
+            `shared.config.app_config.load_toml_config`.
+
+    Returns
+        dict[str, NodeDisplay]: Отображение по ключу ноды. Пустое, если секции
+            `vpn` в конфиге нет (минимальный конфиг тестов).
+
+    """
+    vpn: dict[str, Any] = raw_config.get("vpn") or {}
+    result: dict[str, NodeDisplay] = {}
+    for section in (LEGACY_NODES_SECTION, NODES_SECTION):
+        nodes: dict[str, Any] = vpn.get(section) or {}
+        for name, params in nodes.items():
+            result[name] = NodeDisplay.model_validate(params)
+    return result

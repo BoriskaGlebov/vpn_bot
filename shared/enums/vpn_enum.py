@@ -4,18 +4,16 @@ from enum import StrEnum
 class VPNBackend(StrEnum):
     """Бэкенд, которым обслуживается конфигурация.
 
-    Определяет, какой адаптер (SSH-клиент Amnezia или ThreeXUIAdapter)
+    Определяет, какой адаптер (SSH-клиент Amnezia или адаптер панели)
     нужно использовать для продления/удаления конфига.
 
     Attributes
         AMNEZIA: WireGuard/AmneziaWG, управление через SSH.
-        XRAY: XRay/VLESS через панель 3x-ui.
         REMNAWAVE: Remnawave, управление через панель Remnawave.
 
     """
 
     AMNEZIA = "amnezia"
-    XRAY = "xray"
     REMNAWAVE = "remnawave"
 
 
@@ -34,6 +32,8 @@ class VPNProtocol(StrEnum):
         WG_V3: AmneziaWG, третья версия протокола.
         VLESS_REALITY_TCP: VLESS Reality поверх TCP (с flow xtls-rprx-vision).
         VLESS_REALITY_XHTTP: VLESS Reality поверх XHTTP (без flow).
+            Протоколы VLESS остаются и после вывода 3x-ui: на серверах
+            Remnawave те же самые (#442).
         REMNAWAVE_SUB: Подписка Remnawave (ссылка на панель Remnawave).
 
     """

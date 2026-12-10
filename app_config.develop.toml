@@ -68,7 +68,7 @@ port = 8089
 url = "vpn_bot"
 
 # === VPN SERVERS ===
-# Формат каждой секции: [base] → [xray] → [[xray.inbounds]]
+# Формат каждой секции: [base] → [proxy] (опционально)
 # premium = true  → нода доступна только премиум-пользователям
 # enabled = false → нода скрыта из бота, но остаётся в конфиге
 
@@ -83,29 +83,9 @@ protocol_version = "v3"
 use_local = true
 location_prefix = "DE"
 flag = "🇩🇪"
+country = "Германия (Франкфурт)"
 enabled = true
 amnezia_enabled = true
-
-[vpn.nodes.de.xray]
-host = "vps01-sub.boris-guard.pro"
-panel_host = "vps01-panel.boris-guard.pro"
-panel_prefix = "panel-45gh65"
-subscription_prefix = "sub-45gh45"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2054
-name = "🇩🇪 | XHTTP Test"
-protocol = "vless_reality_xhttp"
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2055
-name = "🇩🇪 | TCP Reality Test"
-protocol = "vless_reality_tcp"
-
 
 # ── 🇧🇬  SOF — Болгария (София) │ vps03 │ premium ──────────────────────────
 [vpn.nodes.sof]
@@ -116,29 +96,54 @@ protocol_version = "v2"
 use_local = false
 location_prefix = "SOF"
 flag = "🇧🇬"
+country = "Болгария (София)"
 enabled = true
 amnezia_enabled = true
 premium = true
 
-[vpn.nodes.sof.xray]
-host = "x-ray-boriska.pro"
-panel_host = "vps03-panel.boris-guard.pro"
-panel_prefix = "panel-df06dg"
-subscription_prefix = "sub-dk-34gs"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
+# ── 🇷🇺  RU — Россия │ vps09 │ dev (бот) ────────────────────────────────
+[vpn.nodes.ru]
+host = "vps09-awg.boris-guard.pro"
+username = "boris09"
+#container_old    = "amnezia-awg"
+container = "amnezia-awg2"
+protocol_version = "v3"
+use_local = false
+location_prefix = "RU"
+flag = "🇷🇺"
+country = "Россия (Новосибирск)"
 enabled = true
+amnezia_enabled = true
 
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2054
-name = "🇧🇬 | XHTTP Test"
-protocol = "vless_reality_xhttp"
+# ── Выведенные из эксплуатации ноды ───────────────────────────────────────
+# Доступов к этим нодам больше нет, но в БД остались VPNConfig с их node_name —
+# админке нужно показать страну таких записей. Только отображение, никаких
+# хостов и учётных данных. Ключ не должен пересекаться с [vpn.nodes] (см.
+# api/tests/unit/test_vpn_locations_config.py).
+[vpn.legacy_nodes.fr]
+location_prefix = "FR"
+flag = "🇫🇷"
+country = "Франция (Париж)"
 
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2055
-name = "🇧🇬 | TCP Reality Test"
-protocol = "vless_reality_tcp"
+[vpn.legacy_nodes.fi]
+location_prefix = "FI"
+flag = "🇫🇮"
+country = "Финляндия"
+
+[vpn.legacy_nodes.waw]
+location_prefix = "WAW"
+flag = "🇵🇱"
+country = "Польша (Варшава)"
+
+[vpn.legacy_nodes.dk]
+location_prefix = "DK"
+flag = "🇩🇰"
+country = "Дания (Копенгаген)"
+
+[vpn.legacy_nodes.sto]
+location_prefix = "STO"
+flag = "🇸🇪"
+country = "Швеция (Стокгольм)"
 
 # === REMNAWAVE ===
 [remnawave]

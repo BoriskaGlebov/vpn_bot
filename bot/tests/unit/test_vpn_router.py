@@ -152,43 +152,12 @@ async def test_location_flag_reaches_handler_via_real_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_three_x_ui_locations_sends_locations(mocker, router, message):
+async def test_premium_locations_sends_locations(mocker, router, message):
     message.answer = mocker.AsyncMock()
 
-    await router.three_x_ui_locations(message=message)
+    await router.premium_locations(message=message)
 
     message.answer.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_generate_subscription_success(
-    mocker,
-    router,
-    message,
-    state,
-):
-    message.answer = mocker.AsyncMock()
-
-    router.vpn_service.generate_xray_subscription = mocker.AsyncMock(
-        return_value="https://subscription.url",
-    )
-
-    await router.generate_subscription(
-        message=message,
-        state=state,
-        location="fi",
-    )
-
-    state.clear.assert_awaited_once()
-
-    router.vpn_service.generate_xray_subscription.assert_awaited_once()
-
-    kwargs = router.vpn_service.generate_xray_subscription.await_args.kwargs
-
-    assert kwargs["location"] == "fi"
-    assert kwargs["tg_user"].id == 123
-
-    assert message.answer.await_count == 2
 
 
 @pytest.mark.asyncio

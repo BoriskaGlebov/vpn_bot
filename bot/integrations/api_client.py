@@ -76,7 +76,7 @@ class APIClient:
             scheme: Схема подключения (`http`/`https`).
             internal_secret: Секрет для заголовка X-Internal-Secret. Задаётся
                 только для клиента нашего api/ — сторонним хостам (например,
-                панелям XRay) он передаваться не должен.
+                панелям VPN) он передаваться не должен.
 
         Raises
             ValueError: Если `max_retries < 1`.
