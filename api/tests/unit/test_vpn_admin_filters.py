@@ -1,7 +1,8 @@
-"""Фильтр списка VPN-конфигов по ноде с явным пунктом «без ноды» (#442)."""
+"""Фильтры списка VPN-конфигов в админке: нода и протокол (#442)."""
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Column, Integer, String, create_engine, select
+from sqlalchemy.orm import Session, declarative_base
 
 from api.core.config import settings_api
 from api.vpn.filters import (
@@ -10,8 +11,10 @@ from api.vpn.filters import (
     NO_NODE_LABEL,
     NO_NODE_VALUE,
     NodeNameFilter,
+    ProtocolFilter,
 )
 from api.vpn.models import VPNConfig
+from shared.enums.vpn_enum import VPNProtocol
 from shared.vpn.locations import NodeDisplay
 
 
@@ -149,3 +152,85 @@ async def test_get_filtered_query_all_value_returns_query_unchanged(filt):
 
     assert compiled_sql(result) == compiled_sql(query)
     assert "WHERE" not in compiled_sql(result)
+
+
+@pytest.fixture
+def protocol_filt() -> ProtocolFilter:
+    return ProtocolFilter()
+
+
+@pytest.mark.asyncio
+async def test_protocol_lookups_cover_all_known_protocols(protocol_filt):
+    """Список протоколов строится из `VPNProtocol`, без запроса в БД."""
+    lookups = await protocol_filt.lookups(None, VPNConfig, None)
+
+    assert lookups[0] == (ALL_VALUE, ALL_LABEL)
+    assert [value for value, _ in lookups[1:]] == [p.value for p in VPNProtocol]
+
+
+@pytest.mark.asyncio
+async def test_protocol_lookups_use_human_labels(protocol_filt):
+    """Подписи берутся из `VPN_PROTOCOL_LABELS`, а не из сырых значений enum."""
+    lookups = dict(await protocol_filt.lookups(None, VPNConfig, None))
+
+    assert lookups["vless_reality_tcp"] == "VLESS Reality TCP"
+    assert lookups["wg_v3"] == "WireGuard v3"
+
+
+@pytest.mark.asyncio
+async def test_protocol_filter_matches_token_inside_set(protocol_filt):
+    """Протокол ищется как токен набора — запятые в условии обязательны."""
+    query = await protocol_filt.get_filtered_query(
+        select(VPNConfig), "vless_reality_tcp", VPNConfig
+    )
+
+    assert "',vless_reality_tcp,'" in compiled_sql(query)
+
+
+@pytest.mark.asyncio
+async def test_protocol_filter_all_value_returns_query_unchanged(protocol_filt):
+    """`ALL_VALUE` не добавляет условий."""
+    query = select(VPNConfig)
+    result = await protocol_filt.get_filtered_query(query, ALL_VALUE, VPNConfig)
+
+    assert compiled_sql(result) == compiled_sql(query)
+
+
+@pytest.mark.asyncio
+async def test_protocol_filter_selects_only_exact_tokens(protocol_filt):
+    """Набор через запятую отбирается, а протокол с тем же префиксом — нет.
+
+    Наивный `contains("vless_reality_tcp")` без запятых совпал бы и с
+    "vless_reality_tcp_v9" — проверка идёт на реальных строках, а не на SQL.
+    """
+    base = declarative_base()
+
+    class Cfg(base):
+        __tablename__ = "cfg_protocol_filter"
+
+        id = Column(Integer, primary_key=True)
+        protocol = Column(String)
+
+    engine = create_engine("sqlite://")
+    base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(
+            [
+                Cfg(id=1, protocol="vless_reality_tcp,vless_reality_xhttp"),
+                Cfg(id=2, protocol="wg_v3"),
+                Cfg(id=3, protocol="vless_reality_xhttp"),
+                Cfg(id=4, protocol=None),
+                Cfg(id=5, protocol="vless_reality_tcp_v9"),
+            ]
+        )
+        session.commit()
+
+        query = await protocol_filt.get_filtered_query(
+            select(Cfg.id), "vless_reality_tcp", Cfg
+        )
+        assert sorted(row[0] for row in session.execute(query)) == [1]
+
+        query = await protocol_filt.get_filtered_query(
+            select(Cfg.id), "vless_reality_xhttp", Cfg
+        )
+        assert sorted(row[0] for row in session.execute(query)) == [1, 3]

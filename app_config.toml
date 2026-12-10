@@ -133,20 +133,20 @@ amnezia_enabled  = true
 # админке нужно показать страну таких записей. Только отображение, никаких
 # хостов и учётных данных. Ключ не должен пересекаться с [vpn.nodes] (см.
 # api/tests/unit/test_vpn_locations_config.py).
-[vpn.legacy_nodes.de]
-location_prefix = "DE"
-flag            = "🇩🇪"
-country         = "Германия (Франкфурт)"
-
-[vpn.legacy_nodes.fi]
-location_prefix = "FI"
-flag            = "🇫🇮"
-country         = "Финляндия"
-
-[vpn.legacy_nodes.dk]
-location_prefix = "DK"
-flag            = "🇩🇰"
-country         = "Дания (Копенгаген)"
+#[vpn.legacy_nodes.de]
+#location_prefix = "DE"
+#flag            = "🇩🇪"
+#country         = "Германия (Франкфурт)"
+#
+#[vpn.legacy_nodes.fi]
+#location_prefix = "FI"
+#flag            = "🇫🇮"
+#country         = "Финляндия"
+#
+#[vpn.legacy_nodes.dk]
+#location_prefix = "DK"
+#flag            = "🇩🇰"
+#country         = "Дания (Копенгаген)"
 
 # === REMNAWAVE ===
 [remnawave]

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api.app_error.base_error import BotChannelUnavailableError, VPNRevokeFailedError
+from api.core.config import settings_api
 from api.users.models import User
 from api.vpn.admin import (
     VPNConfigAdmin,
@@ -16,6 +17,7 @@ from api.vpn.admin import (
 from api.vpn.locations import REMNAWAVE_LOCATION
 from api.vpn.models import VPNConfig, VPNConfigStatus
 from shared.enums.vpn_enum import VPNBackend, VPNRevokeStatus
+from shared.vpn.locations import NodeDisplay
 
 
 def make_config(**overrides: object) -> VPNConfig:
@@ -78,8 +80,18 @@ async def test_on_model_delete_propagates_unconfirmed_revoke(admin, monkeypatch,
         await admin.on_model_delete(config, request=None)
 
 
-def test_location_property_resolves_from_node_name():
-    """#383: локация — вычисляемое свойство, а не колонка в БД."""
+def test_location_property_resolves_from_node_name(monkeypatch):
+    """#383: локация — вычисляемое свойство, а не колонка в БД.
+
+    Карта нод подменяется: тест проверяет связку свойства с резолвом, а не
+    то, какие ноды лежат в конфиге текущей стадии.
+    """
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"fr": NodeDisplay(flag="🇫🇷", country="Франция (Париж)")},
+    )
+
     assert make_config(node_name="fr").location == "🇫🇷 Франция (Париж)"
 
 

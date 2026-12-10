@@ -47,8 +47,8 @@ VPN_BACKEND_LABELS = {
     "remnawave": "Remnawave",
 }
 
-# protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py), для
-# У подписки панели — несколько значений через запятую, см. VPNConfig.protocol.
+# protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py); у подписки
+# панели это несколько значений через запятую, см. VPNConfig.protocol.
 VPN_PROTOCOL_LABELS = {
     "wg_v1": "WireGuard v1",
     "wg_v2": "WireGuard v2",

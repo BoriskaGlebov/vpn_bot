@@ -19,7 +19,7 @@ from api.bot_channel.dependencies import get_bot_channel_client
 from api.core.database import async_session
 from api.users.schemas import SVPNConfigOut
 from api.vpn.dao import VPNConfigDAO
-from api.vpn.filters import NodeNameFilter
+from api.vpn.filters import NodeNameFilter, ProtocolFilter
 from api.vpn.models import VPNConfig, VPNConfigStatus
 from shared.enums.vpn_enum import VPNBackend
 
@@ -172,11 +172,7 @@ class VPNConfigAdmin(ModelView, model=VPNConfig):
         # Свой фильтр вместо AllUniqueStringValuesFilter: тот отдавал NULL
         # пунктом «None», который не отбирал Remnawave-конфиги (#442).
         NodeNameFilter(),
-        # Contains, а не выпадающий список: подписка панели хранит несколько
-        # значений в protocol через запятую (см. VPNConfig.protocol) —
-        # и Equals, и список уникальных сырых строк для такого поля не имеют
-        # смысла.
-        OperationColumnFilter(VPNConfig.protocol, title="Протокол"),
+        ProtocolFilter(),
     ]
 
     column_labels = {
