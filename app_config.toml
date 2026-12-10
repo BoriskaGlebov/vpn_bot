@@ -129,24 +129,10 @@ enabled          = true
 amnezia_enabled  = true
 
 # ── Выведенные из эксплуатации ноды ───────────────────────────────────────
-# Доступов к этим нодам больше нет, но в БД остались VPNConfig с их node_name —
-# админке нужно показать страну таких записей. Только отображение, никаких
-# хостов и учётных данных. Ключ не должен пересекаться с [vpn.nodes] (см.
-# api/tests/unit/test_vpn_locations_config.py).
-#[vpn.legacy_nodes.de]
-#location_prefix = "DE"
-#flag            = "🇩🇪"
-#country         = "Германия (Франкфурт)"
-#
-#[vpn.legacy_nodes.fi]
-#location_prefix = "FI"
-#flag            = "🇫🇮"
-#country         = "Финляндия"
-#
-#[vpn.legacy_nodes.dk]
-#location_prefix = "DK"
-#flag            = "🇩🇰"
-#country         = "Дания (Копенгаген)"
+# Секция [vpn.legacy_nodes.<key>] нужна, только если нода выведена, а её
+# VPNConfig остались в БД — тогда админке нечем показать их страну. Сейчас
+# конфиги удаляются вместе с выводом ноды, поэтому секция пуста. Формат —
+# в README, раздел «Добавить или вывести VPN-ноду».
 
 # === REMNAWAVE ===
 [remnawave]
