@@ -40,7 +40,13 @@ def test_live_nodes_have_non_empty_display_fields(config_file):
 
 @pytest.mark.parametrize("config_file", CONFIG_FILES)
 def test_legacy_nodes_have_non_empty_display_fields(config_file):
-    """Каждая выведенная из эксплуатации нода тоже обязана иметь полное отображение."""
+    """Если `[vpn.legacy_nodes]` заполняют — поля отображения обязательны.
+
+    Секция опциональна и сейчас пуста в обоих конфигах: ноды выводятся вместе
+    с удалением их конфигов, поэтому `node_name` вне `[vpn.nodes]` в БД не
+    остаётся. Проверка условная — она держит формат на случай, когда секция
+    всё-таки понадобится.
+    """
     legacy_nodes = _load_config(config_file).get("vpn", {}).get("legacy_nodes", {})
 
     for node_name, params in legacy_nodes.items():
