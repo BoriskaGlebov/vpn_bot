@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -234,23 +235,83 @@ async def test_extend_config_past_expiry_raises(mocker):
 
 
 @pytest.mark.asyncio
-async def test_extend_config_patches_found_users_and_skips_missing(mocker):
-    """Валидный expires_at: найденные config_id продлеваются, не найденный (404) пропускается без patch."""
+async def test_extend_config_patches_each_config_once_and_skips_missing(mocker):
+    """Один PATCH на конфиг, отсутствующий на панели (404) пропускается (#431)."""
     adapter, api_client = _adapter(mocker)
 
-    async def get_side_effect(path, **kwargs):
-        if path.endswith("/43"):
+    async def patch_side_effect(path, **kwargs):
+        if kwargs["json"]["id"] == 43:
             raise APIClientHTTPError(404, ErrorDetail(code="not_found", message="nf"))
         return _user_envelope(user_id=42), 200
 
-    api_client.get.side_effect = get_side_effect
-    api_client.patch.return_value = (_user_envelope(user_id=42), 200)
+    api_client.patch.side_effect = patch_side_effect
 
     new_expiry = datetime.now(UTC) + timedelta(days=10)
     result = await adapter.extend_config(config_ids=["42", "43"], expires_at=new_expiry)
 
     assert result == ["42"]
-    api_client.patch.assert_awaited_once()
+    assert api_client.patch.await_count == 2
+    api_client.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_extend_config_non_numeric_id_raises_panel_error(mocker):
+    """Нечисловой config_id даёт RemnawaveError, а не ValueError мимо обработчиков."""
+    adapter, api_client = _adapter(mocker)
+    api_client.patch.return_value = (_user_envelope(user_id=42), 200)
+
+    with pytest.raises(RemnawaveError):
+        await adapter.extend_config(
+            config_ids=["not-a-number"],
+            expires_at=datetime.now(UTC) + timedelta(days=10),
+        )
+
+
+@pytest.mark.asyncio
+async def test_extend_config_panel_error_propagates_but_others_are_applied(mocker):
+    """Ошибка панели по одному конфигу не отменяет обновление остальных."""
+    adapter, api_client = _adapter(mocker)
+
+    async def patch_side_effect(path, **kwargs):
+        if kwargs["json"]["id"] == 43:
+            raise APIClientHTTPError(500, ErrorDetail(code="oops", message="boom"))
+        return _user_envelope(user_id=42), 200
+
+    api_client.patch.side_effect = patch_side_effect
+
+    with pytest.raises(RemnawaveRequestError):
+        await adapter.extend_config(
+            config_ids=["42", "43"],
+            expires_at=datetime.now(UTC) + timedelta(days=10),
+        )
+
+    assert api_client.patch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_extend_config_respects_concurrency_limit(mocker):
+    """Одновременных PATCH не больше EXPIRY_UPDATE_CONCURRENCY."""
+    adapter, api_client = _adapter(mocker)
+    in_flight = 0
+    max_in_flight = 0
+
+    async def patch_side_effect(path, **kwargs):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return _user_envelope(user_id=kwargs["json"]["id"]), 200
+
+    api_client.patch.side_effect = patch_side_effect
+    config_ids = [str(i) for i in range(RemnawaveAdapter.EXPIRY_UPDATE_CONCURRENCY * 3)]
+
+    result = await adapter.extend_config(
+        config_ids=config_ids, expires_at=datetime.now(UTC) + timedelta(days=10)
+    )
+
+    assert sorted(result, key=int) == config_ids
+    assert max_in_flight <= RemnawaveAdapter.EXPIRY_UPDATE_CONCURRENCY
 
 
 @pytest.mark.parametrize(

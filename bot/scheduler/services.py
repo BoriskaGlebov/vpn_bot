@@ -414,40 +414,42 @@ class SchedulerBotService:
         if not configs:
             return 0
         count_deleted = 0
-        async with ssh_lock:
-            for cfg in configs:
-                if cfg.backend == VPNBackend.REMNAWAVE:
-                    rw_status = await self._delete_from_remnawave(cfg)
-                    if rw_status in (DeleteStatus.DELETED, DeleteStatus.NOT_FOUND):
-                        await self._delete_from_db(cfg)
-                        count_deleted += 1
-                    else:
-                        logger.error(
-                            "Remnawave ошибка → НЕ удаляю из БД {}", cfg.file_name
-                        )
-                        await self._notify_deletion_failed(cfg)
-                    continue
+        for cfg in configs:
+            if cfg.backend == VPNBackend.REMNAWAVE:
+                rw_status = await self._delete_from_remnawave(cfg)
+                if rw_status in (DeleteStatus.DELETED, DeleteStatus.NOT_FOUND):
+                    await self._delete_from_db(cfg)
+                    count_deleted += 1
+                else:
+                    logger.error("Remnawave ошибка → НЕ удаляю из БД {}", cfg.file_name)
+                    await self._notify_deletion_failed(cfg)
+                continue
 
+            # ssh_lock берётся только вокруг SSH-части: он охраняет
+            # последовательный доступ к нодам по SSH, а удаление на панели
+            # Remnawave ходит по HTTP и общего ресурса с ним не имеет (#430).
+            # Порядок обработки конфигов при этом не меняется.
+            async with ssh_lock:
                 ssh_status = await self._delete_from_ssh(cfg)
 
-                if ssh_status == DeleteStatus.DELETED:
-                    await self._delete_from_db(cfg)
-                    count_deleted += 1
-                    continue
+            if ssh_status == DeleteStatus.DELETED:
+                await self._delete_from_db(cfg)
+                count_deleted += 1
+                continue
 
-                if ssh_status == DeleteStatus.NOT_FOUND:
-                    logger.warning(
-                        "Конфиг {} не найден ни на одной ноде Amnezia — "
-                        "удаляю только из БД",
-                        cfg.file_name,
-                    )
-                    await self._delete_from_db(cfg)
-                    count_deleted += 1
-                    continue
+            if ssh_status == DeleteStatus.NOT_FOUND:
+                logger.warning(
+                    "Конфиг {} не найден ни на одной ноде Amnezia — "
+                    "удаляю только из БД",
+                    cfg.file_name,
+                )
+                await self._delete_from_db(cfg)
+                count_deleted += 1
+                continue
 
-                logger.error("SSH ошибка → НЕ удаляю из БД {}", cfg.file_name)
-                await self._notify_deletion_failed(cfg)
-            return count_deleted
+            logger.error("SSH ошибка → НЕ удаляю из БД {}", cfg.file_name)
+            await self._notify_deletion_failed(cfg)
+        return count_deleted
 
     async def check_all_subscriptions(
         self,
