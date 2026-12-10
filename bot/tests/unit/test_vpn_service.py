@@ -545,9 +545,20 @@ async def test_generate_remnawave_subscription_success(mocker, tg_user):
         pub_key="https://sub/x",
         node_name=None,
         backend=VPNBackend.REMNAWAVE,
-        protocol=VPNProtocol.REMNAWAVE_SUB,
+        protocol="vless_reality_tcp,vless_reality_xhttp",
         config_ids=["42"],
     )
+
+
+def test_remnawave_protocols_joins_configured_set():
+    """Протокол пишется набором из `[remnawave] protocols` через запятую (#442)."""
+    from bot.core.config import settings_bot
+    from bot.vpn.services import VPNService
+
+    expected = ",".join(p.value for p in settings_bot.remnawave.protocols)
+
+    assert VPNService._remnawave_protocols() == expected
+    assert "vless_reality_tcp" in expected
 
 
 @pytest.mark.asyncio

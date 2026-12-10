@@ -373,6 +373,25 @@ class VPNService:
             return "admin"
         return sub.type or "standard"
 
+    @staticmethod
+    def _remnawave_protocols() -> str:
+        """Протоколы подписки Remnawave строкой для `VPNConfig.protocol`.
+
+        Формат тот же, что был у подписки 3x-ui: несколько значений через
+        запятую (`format_protocol` в админке разворачивает их в отдельные
+        метки). Набор берётся из `[remnawave] protocols` — панель про него не
+        спрашиваем, см. `RemnawaveSettings.protocols` (#442).
+
+        Returns
+            str: Например "vless_reality_tcp,vless_reality_xhttp". Пустая
+                строка, если секция `[remnawave]` не сконфигурирована.
+
+        """
+        remnawave = settings_bot.remnawave
+        if remnawave is None:
+            return ""
+        return ",".join(p.value for p in remnawave.protocols)
+
     async def generate_remnawave_subscription(self, tg_user: TGUser) -> str:
         """Создаёт новый Remnawave-конфиг пользователя и сохраняет его в БД.
 
@@ -454,7 +473,7 @@ class VPNService:
                 pub_key=subscription_url,
                 node_name=None,
                 backend=VPNBackend.REMNAWAVE,
-                protocol=VPNProtocol.REMNAWAVE_SUB,
+                protocol=self._remnawave_protocols(),
                 config_ids=config_ids,
             )
         except APIClientError:

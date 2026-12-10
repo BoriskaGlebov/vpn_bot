@@ -277,6 +277,10 @@ api_port = 443
 api_scheme = "https"
 api_prefix = "/api"
 enabled = true                    # false или отсутствие секции — бот стартует без Remnawave
+protocols = ["vless_reality_tcp", "vless_reality_xhttp"]
+                                  # протоколы, раскатанные на серверах панели — пишутся
+                                  # в VPNConfig.protocol при выдаче подписки. Панель про них
+                                  # не спрашиваем: лишний запрос ради поля для отображения
 
 [remnawave.squads]                # наборы internal squad панели по уровню доступа;
 standard = ["<uuid>"]             # UUID берутся из самой панели (Internal Squads)

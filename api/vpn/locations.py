@@ -1,4 +1,4 @@
-"""Резолв страны VPN-ноды для отображения в админке (#383).
+"""Резолв локации VPN-конфига для отображения в админке (#383).
 
 Флаг и название страны берутся из настроек (`settings_api.vpn_node_display`),
 то есть из секций `[vpn.nodes]` / `[vpn.legacy_nodes]` того же
@@ -8,8 +8,10 @@
 """
 
 from api.core.config import settings_api
+from shared.enums.vpn_enum import VPNBackend
 
 UNKNOWN_NODE_COUNTRY = "—"
+REMNAWAVE_LOCATION = "🌐 Все локации"
 
 
 def resolve_country(node_name: str | None) -> str:
@@ -29,3 +31,27 @@ def resolve_country(node_name: str | None) -> str:
     if display is None:
         return UNKNOWN_NODE_COUNTRY
     return display.country_with_flag or UNKNOWN_NODE_COUNTRY
+
+
+def resolve_location(backend: str | None, node_name: str | None) -> str:
+    """Определяет локацию конфига для колонки «Локация» в админке.
+
+    У Remnawave ноды нет по устройству бэкенда: подписка покрывает сразу все
+    squad'ы своего тира, то есть несколько стран. Одну страну туда подставить
+    нельзя — тир на самой записи не хранится, а восстанавливать его по
+    текущей подписке пользователя значило бы врать в исторических записях.
+    Поэтому для Remnawave показывается `REMNAWAVE_LOCATION`, а не прочерк,
+    который выглядел как недозаполненные данные (#442).
+
+    Args:
+        backend (str | None): Бэкенд конфига (значения `VPNBackend`).
+        node_name (str | None): Имя ноды конфига.
+
+    Returns
+        str: "🌐 Все локации" для Remnawave, иначе страна ноды либо
+            `UNKNOWN_NODE_COUNTRY`.
+
+    """
+    if backend == VPNBackend.REMNAWAVE:
+        return REMNAWAVE_LOCATION
+    return resolve_country(node_name)

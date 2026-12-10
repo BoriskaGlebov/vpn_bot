@@ -32,9 +32,9 @@ class VPNProtocol(StrEnum):
         WG_V3: AmneziaWG, третья версия протокола.
         VLESS_REALITY_TCP: VLESS Reality поверх TCP (с flow xtls-rprx-vision).
         VLESS_REALITY_XHTTP: VLESS Reality поверх XHTTP (без flow).
-            Протоколы VLESS остаются и после вывода 3x-ui: на серверах
-            Remnawave те же самые (#442).
-        REMNAWAVE_SUB: Подписка Remnawave (ссылка на панель Remnawave).
+            Протоколы VLESS остались и после вывода 3x-ui: на серверах
+            Remnawave те же самые, набор задаётся в `[remnawave] protocols`
+            (#442).
 
     """
 
@@ -43,7 +43,6 @@ class VPNProtocol(StrEnum):
     WG_V3 = "wg_v3"
     VLESS_REALITY_TCP = "vless_reality_tcp"
     VLESS_REALITY_XHTTP = "vless_reality_xhttp"
-    REMNAWAVE_SUB = "remnawave_sub"
 
     @classmethod
     def for_wg(cls, protocol_version: str) -> "VPNProtocol":

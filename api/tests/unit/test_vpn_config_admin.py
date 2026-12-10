@@ -13,8 +13,9 @@ from api.vpn.admin import (
     format_node_name,
     format_protocol,
 )
+from api.vpn.locations import REMNAWAVE_LOCATION
 from api.vpn.models import VPNConfig, VPNConfigStatus
-from shared.enums.vpn_enum import VPNRevokeStatus
+from shared.enums.vpn_enum import VPNBackend, VPNRevokeStatus
 
 
 def make_config(**overrides: object) -> VPNConfig:
@@ -77,13 +78,19 @@ async def test_on_model_delete_propagates_unconfirmed_revoke(admin, monkeypatch,
         await admin.on_model_delete(config, request=None)
 
 
-def test_country_property_resolves_from_node_name():
-    """#383: страна — вычисляемое свойство, а не колонка в БД."""
-    assert make_config(node_name="fr").country == "🇫🇷 Франция (Париж)"
+def test_location_property_resolves_from_node_name():
+    """#383: локация — вычисляемое свойство, а не колонка в БД."""
+    assert make_config(node_name="fr").location == "🇫🇷 Франция (Париж)"
 
 
-def test_country_property_unknown_node_is_safe_default():
-    assert make_config(node_name="unknown").country == "—"
+def test_location_property_unknown_node_is_safe_default():
+    assert make_config(node_name="unknown").location == "—"
+
+
+def test_location_property_remnawave_without_node_returns_all_locations():
+    """#442: у Remnawave нет ноды — вместо прочерка «все локации», не заглушка."""
+    config = make_config(backend=VPNBackend.REMNAWAVE, node_name=None)
+    assert config.location == REMNAWAVE_LOCATION
 
 
 def test_format_node_name_missing_value():
