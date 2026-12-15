@@ -1,0 +1,57 @@
+name: Setup Python + Poetry
+description: >
+  Ставит Python и Poetry, поднимает .venv внутри проекта из poetry.lock и кэширует его.
+  Вынесено в composite action, потому что три джоба CI (lint, test, integration-test)
+  до этого повторяли одни и те же четыре шага с разными версиями и разным набором групп —
+  и уже разъехались между собой.
+
+inputs:
+  python-version:
+    description: Версия Python
+    required: true
+  poetry-version:
+    description: >
+      Версия Poetry. По умолчанию та же, что зашита в bot/Dockerfile и api/Dockerfile
+      (POETRY_VERSION) — в контейнерах зависимости ставит именно она.
+    required: false
+    default: "1.8.0"
+  groups:
+    description: >
+      Аргументы групп для `poetry install`. По умолчанию полная установка с dev:
+      mypy без прикладных зависимостей не видит типы aiogram/fastapi и из-за
+      `ignore_missing_imports` молча считает их Any.
+    required: false
+    default: "--with dev"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Set up Poetry
+      uses: abatilo/actions-poetry@v4
+      with:
+        poetry-version: ${{ inputs.poetry-version }}
+
+    - name: Configure Poetry
+      shell: bash
+      run: poetry config virtualenvs.in-project true
+
+    # Ключ кэша включает версию Python (бинарники venv к ней привязаны) и хеш
+    # poetry.lock. Версия Poetry в ключ не входит: на содержимое .venv влияет
+    # только lock-файл, а значение `latest` всё равно менялось бы незаметно.
+    - name: Restore .venv cache
+      uses: actions/cache@v4
+      with:
+        path: .venv
+        key: venv-${{ runner.os }}-py${{ inputs.python-version }}-${{ inputs.groups }}-${{ hashFiles('poetry.lock') }}
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        poetry env use "$(which python)"
+        poetry install --no-root --no-interaction --no-ansi ${{ inputs.groups }}

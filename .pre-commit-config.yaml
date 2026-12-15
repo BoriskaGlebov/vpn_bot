@@ -47,8 +47,14 @@ repos:
     hooks:
       - id: pydocstyle
 #        stages: [pre-push]
-        args: [ "--ignore=D100,D104,D107,D213,D203,D407" ]
-        files: '^(?!(bot/tests/|bot/migrations/|api/migrations/|api/tests/)).*\.py$'
+        # Коды и исключённые каталоги лежат в [tool.pydocstyle] в
+        # pyproject.toml — единый источник для pre-commit и для CI.
+        # Отсюда `pydocstyle .` целиком вместо списка файлов: match_dir
+        # фильтрует только обход каталогов, а на явно переданные имена не
+        # действует, и в проверку попадали бы миграции.
+        additional_dependencies: [ "pydocstyle[toml]" ]
+        pass_filenames: false
+        args: [ "." ]
 
   - repo: local
     hooks:

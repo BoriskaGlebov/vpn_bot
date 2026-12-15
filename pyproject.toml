@@ -118,9 +118,14 @@ select = ["E", "F", "W", "C", "D", "T"]
 fix = true
 
 [tool.pydocstyle]
-convention = "google"
-#exclude = ["tests/*",]  # Исключить тесты из проверки
-#ignore = ["D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+# Настройки раньше жили в двух местах и расходились: здесь стоял
+# convention = "google", а pre-commit передавал свой --ignore=... аргументом,
+# который convention полностью перекрывает. Теперь источник один — эта секция,
+# а pre-commit и CI зовут голый `pydocstyle .`.
+# ignore и convention взаимоисключающи, поэтому коды перечислены явно.
+ignore = ["D100", "D104", "D107", "D203", "D213", "D407"]
+# Тесты и миграции не проверяем — как в исключениях ruff и mypy.
+match_dir = "^(?!tests$|migrations$|venv$|htmlcov$|\\.).*"
 
 [tool.mypy]
 exclude = [
