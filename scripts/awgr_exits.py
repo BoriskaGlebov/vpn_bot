@@ -18,6 +18,7 @@ from bot.core.config import settings_bot
 from bot.integrations.api_client import APIClient
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
 from bot.vpn.utils.awgr.exceptions import AwgrError
+from bot.vpn.utils.awgr.exits import check_cascade_exits
 
 
 async def report() -> int:
@@ -53,19 +54,22 @@ async def report() -> int:
             print(f"  {flag} {exit_.name or '—':<20} {exit_.iface:<8} id={exit_.id}")
 
         print("\nСверка cascade_exit нод:")
-        problems = 0
         for name, node in settings_bot.vpn.nodes.items():
             if node.cascade_exit is None:
                 print(f"  ·  {name:<6} каскад не настроен (прямой путь)")
-                continue
-            try:
-                resolved = await adapter.resolve_exit(node.cascade_exit)
-            except AwgrError as exc:
-                print(f"  ❌ {name:<6} {node.cascade_exit!r}: {exc}")
-                problems += 1
+
+        refs = {
+            name: node.cascade_exit
+            for name, node in settings_bot.vpn.nodes.items()
+            if node.cascade_exit is not None
+        }
+        checks = await check_cascade_exits(adapter, refs)
+        for check in checks:
+            if check.ok:
+                print(f"  ✅ {check.node:<6} {check.ref!r} -> {check.exit_id}")
             else:
-                print(f"  ✅ {name:<6} {node.cascade_exit!r} -> {resolved}")
-        return 1 if problems else 0
+                print(f"  ❌ {check.node:<6} {check.ref!r}: {check.error}")
+        return 0 if all(check.ok for check in checks) else 1
     except AwgrError as exc:
         print(f"❌ {exc}")
         return 1

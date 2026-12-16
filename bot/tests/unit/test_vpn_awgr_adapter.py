@@ -1,4 +1,6 @@
 import asyncio
+import inspect
+from datetime import UTC, datetime
 
 import pyotp
 import pytest
@@ -13,6 +15,7 @@ from bot.vpn.utils.awgr.exceptions import (
     AwgrExitNotFoundError,
     AwgrRequestError,
 )
+from bot.vpn.utils.panel_protocol import PanelAdapter
 
 pytestmark = pytest.mark.vpn
 
@@ -27,6 +30,16 @@ def _http_error(status_code: int, message: str = "boom") -> APIClientHTTPError:
         status_code=status_code,
         error=ErrorDetail(code="http_error", message=message),
     )
+
+
+def _not_found_error() -> APIClientHTTPError:
+    """Ответ панели на обращение к удалённому клиенту.
+
+    Статус именно 400: ошибки движка панель отдаёт с текстом сообщения, а не
+    кодом 404 (`user_errors` в её `app/panel.py`), и `APIClient` кладёт в
+    `message` строковое представление тела.
+    """
+    return _http_error(400, "{'detail': {'$t': 'err.not_found', 'p': {}}}")
 
 
 def _adapter(mocker, totp_secret: str = "", prefix: str = "/secret"):
@@ -234,6 +247,206 @@ async def test_fetch_exits_on_panel_without_exits(mocker):
     api_client.get.return_value = ({}, 200)
 
     assert await adapter.fetch_exits() == []
+
+
+# --- жизненный цикл клиента -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_creates_routes_and_dates_client(mocker):
+    """Выдача — три запроса: создать клиента, задать выход, проставить срок."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.put.return_value = ({"ok": True}, 200)
+    expires = datetime(2027, 1, 1, tzinfo=UTC)
+
+    public_key = await adapter.add_new_config(
+        name="tg123-de", exit_id="u1a2b3c", expires_at=expires, note="tg_id=123"
+    )
+
+    assert public_key == "PUBKEY"
+    api_client.post.assert_awaited_once_with(
+        "/secret/api/users", json={"name": "tg123-de"}
+    )
+
+    policy_url, policy_body = api_client.put.await_args_list[0]
+    assert policy_url[0] == "/secret/api/clients/PUBKEY"
+    assert policy_body["json"] == {
+        "outbound": "up:u1a2b3c",
+        "rules_mode": "inherit",
+        "rules": [],
+        "note": "tg_id=123",
+    }
+
+    limits_url, limits_body = api_client.put.await_args_list[1]
+    assert limits_url[0] == "/secret/api/limits/PUBKEY"
+    assert limits_body["json"]["expires"] == int(expires.timestamp())
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_without_exit_goes_inherit(mocker):
+    """RU auto: без выхода клиент идёт «как у всех» — по общим правилам панели."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.add_new_config(name="tg123-ru", exit_id=None)
+
+    assert api_client.put.await_args_list[0][1]["json"]["outbound"] == "inherit"
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_without_public_key_raises(mocker):
+    """Панель ответила 200, но без ключа — дальше идти не с чем."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({}, 200)
+
+    with pytest.raises(AwgrRequestError):
+        await adapter.add_new_config(name="tg123-de", exit_id="u1a2b3c")
+
+    api_client.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_rolls_back_on_setup_failure(mocker):
+    """Выход не назначился — клиент удаляется, иначе остался бы бессрочный доступ."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.put.side_effect = _http_error(500, "panic")
+    api_client.delete.return_value = ({"ok": True}, 200)
+
+    with pytest.raises(AwgrRequestError, match="panic"):
+        await adapter.add_new_config(name="tg123-de", exit_id="u1a2b3c")
+
+    api_client.delete.assert_awaited_once_with("/secret/api/users/PUBKEY")
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_keeps_original_error_when_rollback_fails(mocker):
+    """Сбой уборки не подменяет причину отказа — наверх уходит исходная ошибка."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.put.side_effect = _http_error(500, "panic")
+    api_client.delete.side_effect = APIClientConnectionError()
+
+    with pytest.raises(AwgrRequestError, match="panic"):
+        await adapter.add_new_config(name="tg123-de", exit_id="u1a2b3c")
+
+
+@pytest.mark.asyncio
+async def test_fetch_config_returns_conf_and_link(mocker):
+    """Панель отдаёт и текст .conf, и готовую vpn://-ссылку — собирать нечего."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        {
+            "name": "tg123-de",
+            "conf": "[Interface]\nAddress = 10.8.1.5/32",
+            "filename": "awg-tg123.conf",
+            "link": "vpn://abc",
+            "warn_host": False,
+        },
+        200,
+    )
+
+    config = await adapter.fetch_config("PUBKEY")
+
+    assert config.conf.startswith("[Interface]")
+    assert config.link == "vpn://abc"
+    # `identifier` остаётся в адаптере (нужен для ошибки «клиента нет») и в
+    # запрос не уходит.
+    api_client.get.assert_awaited_once_with("/secret/api/users/PUBKEY/config")
+
+
+@pytest.mark.asyncio
+async def test_fetch_config_of_deleted_client_raises_not_found(mocker):
+    """Удалённый клиент: панель отвечает 400 с err.not_found, а не 404."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.side_effect = _not_found_error()
+
+    with pytest.raises(AwgrClientNotFoundError):
+        await adapter.fetch_config("PUBKEY")
+
+
+@pytest.mark.asyncio
+async def test_set_unlimited_config_clears_expiry(mocker):
+    """Бессрочная подписка — срок снимается (expires=null)."""
+    adapter, api_client = _adapter(mocker)
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    updated = await adapter.set_unlimited_config(["PUBKEY"])
+
+    assert updated == ["PUBKEY"]
+    assert api_client.put.await_args.kwargs["json"]["expires"] is None
+
+
+@pytest.mark.asyncio
+async def test_extend_config_skips_clients_gone_from_panel(mocker):
+    """Продление не падает из-за клиента, которого на панели уже нет."""
+    adapter, api_client = _adapter(mocker)
+    api_client.put.side_effect = [_not_found_error(), ({"ok": True}, 200)]
+
+    updated = await adapter.extend_config(
+        ["GONE", "ALIVE"], datetime(2027, 1, 1, tzinfo=UTC)
+    )
+
+    assert updated == ["ALIVE"]
+
+
+@pytest.mark.asyncio
+async def test_extend_config_raises_on_panel_failure(mocker):
+    """Отказ панели при продлении — ошибка, а не «молча продлили не всех»."""
+    adapter, api_client = _adapter(mocker)
+    api_client.put.side_effect = _http_error(500, "panic")
+
+    with pytest.raises(AwgrRequestError):
+        await adapter.extend_config(["PUBKEY"], datetime(2027, 1, 1, tzinfo=UTC))
+
+
+@pytest.mark.asyncio
+async def test_delete_config_returns_true_when_removed(mocker):
+    """Клиент был и удалён — отзыв доступа подтверждён."""
+    adapter, api_client = _adapter(mocker)
+    api_client.delete.return_value = ({"ok": True}, 200)
+
+    assert await adapter.delete_config("PUBKEY") is True
+
+
+@pytest.mark.asyncio
+async def test_delete_config_returns_false_when_already_gone(mocker):
+    """Клиента уже не было — доступа тоже нет, запись в БД чистить можно."""
+    adapter, api_client = _adapter(mocker)
+    api_client.delete.side_effect = _not_found_error()
+
+    assert await adapter.delete_config("PUBKEY") is False
+
+
+@pytest.mark.asyncio
+async def test_delete_config_raises_when_panel_unavailable(mocker):
+    """Панель недоступна — удаление НЕ подтверждено, ошибка наверх."""
+    adapter, api_client = _adapter(mocker)
+    api_client.delete.side_effect = APIClientConnectionError()
+
+    with pytest.raises(AwgrRequestError):
+        await adapter.delete_config("PUBKEY")
+
+
+def test_awgr_adapter_satisfies_panel_protocol():
+    """AwgRouterAdapter реализует методы PanelAdapter теми же сигнатурами."""
+    panel_methods = {
+        name
+        for name in dir(PanelAdapter)
+        if not name.startswith("_") and inspect.isfunction(getattr(PanelAdapter, name))
+    }
+    # PanelAdapter — обычный Protocol (не runtime_checkable), isinstance по нему
+    # невозможен; сверяем структурно, как в тестах адаптера Remnawave.
+    assert panel_methods == {"extend_config", "set_unlimited_config", "delete_config"}
+
+    for name in panel_methods:
+        impl = getattr(AwgRouterAdapter, name, None)
+        assert impl is not None, f"AwgRouterAdapter не реализует {name}"
+        assert inspect.iscoroutinefunction(impl), f"{name} должен быть async"
+        proto_params = list(inspect.signature(getattr(PanelAdapter, name)).parameters)
+        assert list(inspect.signature(impl).parameters) == proto_params
 
 
 # --- перевод ошибок панели --------------------------------------------------

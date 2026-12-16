@@ -33,6 +33,7 @@ from bot.users.services import UserService
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import VPNService
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exits import check_cascade_exits
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 
 
@@ -285,6 +286,43 @@ class Container:
     async def init(self) -> None:
         """Асинхронно инициализирует сервисы, требующие await."""
         await self.redis_manager.connect()
+        await self._check_cascade_exits()
+
+    async def _check_cascade_exits(self) -> None:
+        """Сверяет `cascade_exit` нод с выходами панели AWG-Router.
+
+        Опечатка в конфиге или удалённый на панели выход иначе всплыли бы
+        только у первого пользователя, нажавшего кнопку локации. Старт при
+        этом не прерывается: панель бывает недоступна временно, а остальные
+        сценарии бота (подписки, оплата, Remnawave) от неё не зависят.
+        """
+        if self.awgr is None:
+            return
+
+        refs = {
+            name: node.cascade_exit
+            for name, node in settings_bot.vpn.nodes.items()
+            if node.cascade_exit is not None
+        }
+        if not refs:
+            return
+
+        for check in await check_cascade_exits(self.awgr, refs):
+            if check.ok:
+                logger.info(
+                    "Каскад: нода {} -> выход панели {!r} ({})",
+                    check.node,
+                    check.ref,
+                    check.exit_id,
+                )
+            else:
+                logger.error(
+                    "Каскад: выход {!r} ноды {} не подтверждён панелью — "
+                    "выдача конфигов этой локации упадёт: {}",
+                    check.ref,
+                    check.node,
+                    check.error,
+                )
 
     async def shutdown(self) -> None:
         """Асинхронно завершает работу сервисов."""

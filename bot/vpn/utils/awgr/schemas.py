@@ -12,6 +12,29 @@ class AwgrBaseModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+class AwgrClientConfig(AwgrBaseModel):
+    """Конфиг клиента, каким его отдаёт `GET /api/users/{pk}/config`.
+
+    Attributes
+        conf (str): Текст `.conf` (`[Interface]`/`[Peer]`) — он же кодируется
+            в QR-код.
+        link (str): Готовая ссылка `vpn://…` для импорта в AmneziaVPN. Панель
+            собирает её сама (`app/awgserver.py::vpn_link`) ровно тем же
+            форматом, которым бот собирает `.vpn` для прямого пути, поэтому
+            каскаду достаточно записать её в файл.
+        filename (str): Имя файла, предложенное панелью. Боту не нужно — он
+            именует файлы по своей схеме (`WG<PREFIX><имя>.conf`), поле здесь
+            ради полноты ответа.
+        name (str): Имя клиента на панели.
+
+    """
+
+    conf: str
+    link: str = ""
+    filename: str = ""
+    name: str = ""
+
+
 class AwgrExitHealth(AwgrBaseModel):
     """Состояние выхода по данным проверок панели.
 

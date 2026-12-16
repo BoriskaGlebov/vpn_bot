@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 from typing import Any
 
 import pyotp
@@ -9,10 +10,21 @@ from bot.integrations.api_client import APIClient
 from bot.vpn.utils.awgr.exceptions import (
     AwgrAuthError,
     AwgrClientNotFoundError,
+    AwgrError,
     AwgrExitNotFoundError,
     AwgrRequestError,
 )
-from bot.vpn.utils.awgr.schemas import AwgrExit
+from bot.vpn.utils.awgr.schemas import AwgrClientConfig, AwgrExit
+
+# Ключ сообщения, которым панель отвечает на обращение к несуществующему
+# клиенту. Статусом его не распознать: ошибки движка панель отдаёт как 400 с
+# текстом (`user_errors` в её `app/panel.py`), а не как 404, поэтому «клиента
+# уже нет» отличается от «панель отказала» только по этому ключу.
+PANEL_NOT_FOUND = "err.not_found"
+
+# «Как у всех» — клиент идёт по общим правилам и балансировщику панели
+# (значение `outbound` для кнопки RU auto).
+OUTBOUND_INHERIT = "inherit"
 
 
 class AwgRouterAdapter:
@@ -251,6 +263,249 @@ class AwgRouterAdapter:
         logger.debug("Выход панели '{}' -> {}", ref, resolved)
         return resolved
 
+    # ------------------------------------------------------------- клиенты
+    async def add_new_config(
+        self,
+        *,
+        name: str,
+        exit_id: str | None = None,
+        expires_at: datetime | None = None,
+        note: str = "",
+    ) -> str:
+        """Заводит клиента на панели и сразу настраивает его маршрут и срок.
+
+        Три запроса подряд: создание клиента, назначение выхода и проставление
+        срока. Если второй или третий не прошёл, клиент удаляется — иначе на
+        панели остался бы «ничей» клиент с доступом «как у всех» и без срока,
+        то есть бессрочный доступ в обход тарифа.
+
+        Args:
+            name: Имя клиента на панели (видно администратору в её списке).
+                Длиннее 60 символов панель обрезает сама.
+            exit_id: Идентификатор выхода. `None` — «как у всех» (RU auto):
+                маршрут выбирают общие правила и балансировщик панели.
+            expires_at: Момент окончания доступа. `None` — без срока.
+            note: Заметка к клиенту на панели (до 120 символов).
+
+        Returns
+            str: Публичный ключ клиента — его идентификатор во всех
+                остальных запросах к панели.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        created, _ = await self._request("POST", "/api/users", json={"name": name})
+        public_key = str(created.get("public_key") or "")
+        if not public_key:
+            raise AwgrRequestError(
+                action="POST /api/users",
+                reason=f"панель не вернула public_key: {created}",
+            )
+
+        try:
+            await self.set_outbound(public_key, exit_id=exit_id, note=note)
+            await self.set_expires(public_key, expires_at)
+        except AwgrError:
+            logger.error(
+                "Настройка клиента панели не удалась, откатываю создание pk={}",
+                public_key,
+            )
+            try:
+                await self.delete_config(public_key)
+            except AwgrError as rollback_exc:
+                # Откат не подменяет исходную ошибку: наверх должна уйти
+                # причина отказа, а не сбой уборки. Клиент остаётся на панели,
+                # и это фиксируется только логом — нужна ручная чистка.
+                logger.critical(
+                    "Откат клиента панели не удался (остался на панели, "
+                    "удалить вручную) pk={}: {}",
+                    public_key,
+                    rollback_exc,
+                )
+            raise
+
+        logger.info("Клиент панели создан pk={} exit={}", public_key, exit_id)
+        return public_key
+
+    async def fetch_config(self, public_key: str) -> AwgrClientConfig:
+        """Возвращает конфиг клиента: текст `.conf` и готовую ссылку `vpn://`.
+
+        Args:
+            public_key: Публичный ключ клиента.
+
+        Returns
+            AwgrClientConfig: Текст конфига и ссылка для AmneziaVPN.
+
+        Raises
+            AwgrClientNotFoundError: Клиента на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        data, _ = await self._request(
+            "GET", f"/api/users/{public_key}/config", identifier=public_key
+        )
+        return AwgrClientConfig.model_validate(data)
+
+    async def set_outbound(
+        self, public_key: str, exit_id: str | None, note: str = ""
+    ) -> None:
+        """Задаёт, куда панель уводит трафик этого клиента.
+
+        Тело запроса всегда полное. Панель собирает политику клиента из
+        присланного тела, подставляя «как у всех» вместо пропущенных полей
+        (`client_policy` в её `app/checks.py`), поэтому частичный `PUT` не
+        дополняет настройки, а молча сбрасывает заметку и личные правила.
+
+        Args:
+            public_key: Публичный ключ клиента.
+            exit_id: Идентификатор выхода либо `None` — «как у всех».
+            note: Заметка к клиенту на панели.
+
+        Raises
+            AwgrClientNotFoundError: Клиента на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        outbound = f"up:{exit_id}" if exit_id else OUTBOUND_INHERIT
+        await self._request(
+            "PUT",
+            f"/api/clients/{public_key}",
+            identifier=public_key,
+            json={
+                "outbound": outbound,
+                # Личные правила клиента — задел под деление RU auto по тарифу
+                # (#459); пока маршрут задаётся одним `outbound`.
+                "rules_mode": OUTBOUND_INHERIT,
+                "rules": [],
+                "note": note,
+            },
+        )
+
+    async def set_expires(
+        self, public_key: str, expires_at: datetime | None = None
+    ) -> None:
+        """Проставляет клиенту срок доступа (панель сама отключит по нему).
+
+        Args:
+            public_key: Публичный ключ клиента.
+            expires_at: Момент окончания доступа. `None` — снять срок
+                (бессрочная подписка).
+
+        Raises
+            AwgrClientNotFoundError: Клиента на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        await self._request(
+            "PUT",
+            f"/api/limits/{public_key}",
+            identifier=public_key,
+            json={
+                "expires": int(expires_at.timestamp()) if expires_at else None,
+                # Лимит трафика и его период бот не использует, но прислать их
+                # обязан: панель пересобирает лимиты клиента из тела целиком.
+                "quota_gb": None,
+                "period": "month",
+            },
+        )
+
+    async def extend_config(
+        self, config_ids: list[str], expires_at: datetime
+    ) -> list[str]:
+        """Продлевает срок доступа клиентов после оплаты.
+
+        Args:
+            config_ids: Публичные ключи клиентов панели.
+            expires_at: Новый момент окончания доступа.
+
+        Returns
+            list[str]: Ключи, которым срок реально проставлен. Клиента, уже
+                удалённого с панели, в списке не будет — это не ошибка оплаты,
+                откатывать её из-за него нельзя.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        return await self._apply_expires(config_ids, expires_at)
+
+    async def set_unlimited_config(self, config_ids: list[str]) -> list[str]:
+        """Снимает срок доступа (бессрочная подписка).
+
+        Args:
+            config_ids: Публичные ключи клиентов панели.
+
+        Returns
+            list[str]: Ключи, с которых срок реально снят.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        return await self._apply_expires(config_ids, None)
+
+    async def _apply_expires(
+        self, config_ids: list[str], expires_at: datetime | None
+    ) -> list[str]:
+        """Проставляет срок списку клиентов, пропуская уже удалённых.
+
+        Последовательно, без параллельных запросов: конфигов у одного
+        пользователя столько, сколько слотов в тарифе (единицы), а панель
+        на каждый `PUT` перечитывает и переписывает своё состояние целиком.
+
+        Args:
+            config_ids: Публичные ключи клиентов панели.
+            expires_at: Новый момент окончания доступа либо `None`.
+
+        Returns
+            list[str]: Ключи, которым срок реально проставлен.
+
+        """
+        updated: list[str] = []
+        for config_id in config_ids:
+            try:
+                await self.set_expires(config_id, expires_at)
+            except AwgrClientNotFoundError:
+                logger.warning(
+                    "Клиента {} нет на панели — срок проставить нечему", config_id
+                )
+                continue
+            updated.append(config_id)
+        return updated
+
+    async def delete_config(self, config_id: str) -> bool:
+        """Удаляет клиента с панели.
+
+        Args:
+            config_id: Публичный ключ клиента.
+
+        Returns
+            bool: `True`, если клиент был найден и удалён; `False`, если его
+                на панели уже не было — отзыв доступа всё равно состоялся.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения — удаление НЕ
+                подтверждено, запись в БД трогать нельзя.
+
+        """
+        try:
+            await self._request(
+                "DELETE", f"/api/users/{config_id}", identifier=config_id
+            )
+        except AwgrClientNotFoundError:
+            logger.warning("Клиента {} на панели уже нет", config_id)
+            return False
+        logger.info("Клиент панели удалён pk={}", config_id)
+        return True
+
     @staticmethod
     def _map_http_error(
         exc: APIClientHTTPError, action: str, identifier: str | None
@@ -270,7 +525,10 @@ class AwgRouterAdapter:
         """
         if exc.status_code in (401, 403):
             return AwgrAuthError(reason=exc.error.message)
-        if exc.status_code == 404 and identifier is not None:
+        if identifier is not None and (
+            exc.status_code == 404
+            or (exc.status_code == 400 and PANEL_NOT_FOUND in exc.error.message)
+        ):
             return AwgrClientNotFoundError(public_key=identifier)
         return AwgrRequestError(
             action=action,
