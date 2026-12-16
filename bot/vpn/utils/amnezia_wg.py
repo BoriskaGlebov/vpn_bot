@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import ipaddress
 import json
@@ -11,21 +10,15 @@ from pathlib import Path
 from typing import Any
 
 import aiofiles
-import qrcode
 
-from bot.core.config import logger, settings_bot
+from bot.core.config import logger
+from bot.vpn.utils import config_bundle
 from bot.vpn.utils.amnezia_exceptions import (
     AmneziaConfigError,
     AmneziaError,
     AmneziaSSHError,
 )
 from bot.vpn.utils.ssh_transport import AsyncContainerShellClient
-
-# Временные пользовательские файлы (.conf/.vpn/QR-код) — не внутрь пакета
-# (Path(__file__)): в контейнере это слой образа, содержимое теряется при
-# пересборке, а при read-only ФС запись упадёт. bot/vpn/router.py удаляет
-# эти файлы сразу после отправки пользователю, постоянное хранилище не нужно.
-USER_CFG_DIR = settings_bot.vpn.user_cfg_dir
 
 
 class AsyncSSHClientWG(AsyncContainerShellClient):
@@ -565,15 +558,9 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
         config_text = await self._generate_wg_config(
             new_ip, private_key, pub_server_key, preshared_key
         )
-        if not filename.endswith(".conf"):
-            filename = f"WG{self.location_prefix}{filename}.conf"
-        file_dir = USER_CFG_DIR
-        file_dir.mkdir(parents=True, exist_ok=True)
-        file_cfg = file_dir / filename
-
-        async with aiofiles.open(file_cfg, "w", encoding="utf-8") as f:
-            await f.write(config_text)
-        return file_cfg
+        return await config_bundle.write_conf(
+            filename, self.location_prefix, config_text
+        )
 
     @staticmethod
     def _encode_vpn_uri(payload: dict[str, Any]) -> str:
@@ -676,17 +663,9 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
             ],
         }
         vpn_uri = self._encode_vpn_uri(payload)
-
-        if not filename.endswith(".conf"):
-            filename = f"VPN{self.location_prefix}{filename}.vpn"
-        file_dir = USER_CFG_DIR
-        file_dir.mkdir(parents=True, exist_ok=True)
-        file_cfg = file_dir / filename
-
-        async with aiofiles.open(file_cfg, "w") as f:
-            await f.write(vpn_uri)
-
-        return file_cfg
+        return await config_bundle.write_vpn_link(
+            filename, self.location_prefix, vpn_uri
+        )
 
     async def _save_qr_code(self, filename: str, config_text: str) -> Path:
         """Генерирует QR-код с конфигом AmneziaWG и сохраняет его как PNG.
@@ -706,20 +685,9 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
             Path: путь к временному PNG-файлу для его последующего удаления.
 
         """
-        if not filename.endswith(".png"):
-            filename = f"QR{self.location_prefix}{filename}.png"
-        file_dir = USER_CFG_DIR
-        file_dir.mkdir(parents=True, exist_ok=True)
-        file_cfg = file_dir / filename
-
-        def _build_and_save() -> None:
-            image = qrcode.make(
-                config_text, error_correction=qrcode.constants.ERROR_CORRECT_L
-            )
-            image.save(file_cfg)
-
-        await asyncio.to_thread(_build_and_save)
-        return file_cfg
+        return await config_bundle.write_qr_code(
+            filename, self.location_prefix, config_text
+        )
 
     async def _save_wg_config_bundle(
         self,
