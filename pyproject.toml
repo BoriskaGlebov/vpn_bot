@@ -147,9 +147,12 @@ exclude = [
     "^api/migrations/",
     "^api/tests/",
 ]
+# sqlalchemy.ext.mypy.plugin не указан намеренно: SQLAlchemy объявила его
+# устаревшим в 2.0 и удалила в 2.1 (ModuleNotFoundError при импорте). Он и не
+# нужен — модели описаны нативным стилем Mapped[...]/mapped_column(...),
+# который mypy понимает без плагина.
 plugins = [
     "pydantic.mypy",
-    "sqlalchemy.ext.mypy.plugin"
 ]
 follow_imports = "silent"
 warn_redundant_casts = true

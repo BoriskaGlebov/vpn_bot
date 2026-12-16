@@ -45,9 +45,9 @@ class KnowledgeChunkDAO(BaseDAO[KnowledgeChunk]):
         ):
             raise ValueError("query_vector должен быть непустым списком чисел")
         try:
-            distance = cls.model.embedding.cosine_distance(query_vector)
+            distance = KnowledgeChunk.embedding.cosine_distance(query_vector)
             stmt = (
-                select(cls.model, distance.label("distance"))
+                select(KnowledgeChunk, distance.label("distance"))
                 .order_by(distance)
                 .limit(top_k)
             )
@@ -55,11 +55,18 @@ class KnowledgeChunkDAO(BaseDAO[KnowledgeChunk]):
                 stmt = stmt.where(distance < threshold)
             result = await session.execute(stmt)
             rows = result.all()
-            chunks = []
+            chunks: list[KnowledgeChunk] = []
 
             logger.info("Найдено {} чанков", len(rows))
 
-            for chunk, dist in rows:
+            # Строки читаем по индексу, а не распаковкой: выражение distance
+            # (pgvector) не типизировано, из-за чего весь Select схлопывается в
+            # Select[*tuple[Any, ...]], а распаковка такого Row даёт object —
+            # mypy тогда не видит у чанка ни id, ни source, ни content.
+            for row in rows:
+                chunk: KnowledgeChunk = row[0]
+                dist = row[1]
+
                 logger.info(
                     "chunk id={} source={} distance={:.4f}",
                     chunk.id,

@@ -38,7 +38,7 @@ jobs:
           # Блокирующая ячейка — ровно то, что крутится в контейнерах:
           # python:3.12-slim + POETRY_VERSION из bot/Dockerfile.
           - python-version: "3.12"
-            poetry-version: "1.8.0"
+            poetry-version: "2.5.3"
             experimental: false
             label: "py3.12"
           # Свежий Poetry: poetry.lock сгенерирован уже 2.x (lock-version 2.1),
@@ -49,9 +49,9 @@ jobs:
             label: "py3.12, poetry latest"
           # Python 3.14 — дефолт в свежей Ubuntu. Контейнеры пока на 3.12, но
           # проверяем заранее, чтобы переезд серверов не стал сюрпризом.
-          # Сейчас ячейка краснеет: pydantic-core/aiohttp/asyncpg в текущем
-          # poetry.lock не имеют колёс под cp314 (чинится отдельным PR с бампом
-          # зависимостей). Поэтому experimental, а не гейт.
+          # Зависимости под cp314 уже подтянуты (см. python = ">=3.12,<3.16" в
+          # pyproject.toml), так что ячейка должна быть зелёной. Остаётся
+          # experimental: 3.14 тут опережает прод, и ломать на ней PR нечестно.
           - python-version: "3.14"
             poetry-version: "latest"
             experimental: true

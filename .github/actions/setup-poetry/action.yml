@@ -13,8 +13,10 @@ inputs:
     description: >
       Версия Poetry. По умолчанию та же, что зашита в bot/Dockerfile и api/Dockerfile
       (POETRY_VERSION) — в контейнерах зависимости ставит именно она.
+      Держать в синхроне: poetry.lock имеет формат lock-version 2.1, который
+      Poetry 1.8 читает лишь с предупреждением о несовместимости.
     required: false
-    default: "1.8.0"
+    default: "2.5.3"
   groups:
     description: >
       Аргументы групп для `poetry install`. По умолчанию полная установка с dev:
