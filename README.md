@@ -27,6 +27,8 @@
 - [Запуск](#запуск)
 - [Миграции базы данных](#миграции-базы-данных)
 - [Тесты и качество кода](#тесты-и-качество-кода)
+  - [Матрица версий в CI](#матрица-версий-в-ci)
+  - [Сверка `.env.example`](#сверка-envexample)
 - [Платежи](#платежи)
 - [MTProto-прокси (telemt)](#mtproto-прокси-telemt)
 - [Персистентный SSH-agent на деплой-хосте](#персистентный-ssh-agent-на-деплой-хосте)
@@ -123,8 +125,8 @@ vpn_bot/
 
 ## Требования
 
-- Python 3.12
-- Poetry
+- Python 3.12 — та же версия, что в образах (`python:3.12-slim` в `bot/Dockerfile` и `api/Dockerfile`)
+- Poetry 1.8.0 — зафиксирована как `POETRY_VERSION` в обоих Dockerfile; CI блокирующей ячейкой проверяет ровно эту пару
 - PostgreSQL 14+
 - Redis 6+
 - (опционально) S3-совместимое хранилище — для медиа справки (например, Yandex Object Storage)
@@ -193,7 +195,7 @@ python api/main.py      # http://localhost:8089/api/docs
 | AI (опционально) | `SECRET_KEY_AI`, `YANDEX_FOLDER_ID` | Yandex AI Studio; актуально только при локальной разработке AI-части |
 | API service | `SESSION_SECRET` | Ключ сессий админ-панели (SQLAdmin). Обязателен — без значения по умолчанию, `api/` не поднимется без него |
 | API service | `ADMIN_PANEL_USER`, `ADMIN_PANEL_PASSWORD_HASH` | Логин и хеш пароля входа в SQLAdmin — отдельные от учётных данных PostgreSQL (см. [«Не получается войти в админ-панель»](#не-получается-войти-в-админ-панель-sqladmin)) |
-| API service | ~~`SKIP_INIT` / `SKIP_AI_INIT`~~ | **Ни одно из имён код не читает** (`grep -rn "skip_init\|SKIP_AI_INIT" --include="*.py"` пуст). `SKIP_AI_INIT` остался только в `.github/workflows/ci.yml`, где пишется в `.env` деплоя впустую. Задавать не нужно; строки подлежат удалению вместе с оживлением AI-модуля |
+| API service | ~~`SKIP_INIT` / `SKIP_AI_INIT` / `ACCESS_KEY_AI`~~ | **Ни одно из имён код не читает** (`grep -rn "skip_init\|SKIP_AI_INIT\|ACCESS_KEY_AI" --include="*.py"` пуст). Из `.github/workflows/ci.yml` удалены — задавать не нужно. Расхождения такого рода ловит `make env-check` |
 | Платежи | `MERCHANT_ID`, `API_KEY` | Учётные данные платёжного шлюза (Platega) |
 | Internal | `INTERNAL_API_SECRET` | Общий секрет для запросов `bot/` → `api/` (заголовок `X-Internal-Secret`). Обязателен — без значения по умолчанию, `api/` не поднимется без него; значение должно совпадать с тем, что использует `bot/` |
 | Internal (api → bot) | `BOT_INTERNAL_API_KEY` | Ключ обратного канала `api/` → `bot/` (заголовок `X-API-Key`, эндпоинты `bot/internal/router.py`, сейчас `POST /internal/vpn/revoke` — отзыв доступа конфига на нодах; `api/` сам к панелям не ходит). Одно значение в окружении обоих сервисов. Необязателен: пустой ключ выключает канал (бот отвечает 403, клиент в `api/` не шлёт запросов) — закрыто по умолчанию. Адрес бота для `api/` — `BotChannelSettings` (`api/core/config.py`, по умолчанию `vpn_bot:8088`) |
@@ -398,7 +400,8 @@ make rev-down                              # откатить последнюю
 pytest -q                                          # весь набор (bot/tests + api/tests)
 pytest bot/tests/unit/test_vpn_service.py           # один файл
 pytest -m vpn                                       # по маркеру (см. pytest.ini)
-make pytests                                        # то же через make
+make pytests                                        # всё кроме integration (как job test в CI)
+make pytests-integration                            # только integration — ходят в живой Telegram API
 
 make coverage                                       # тесты + отчёт покрытия
 # -> терминал (term-missing) + htmlcov/index.html
@@ -413,13 +416,39 @@ poetry run black --check .
 poetry run isort --check-only --profile black .
 poetry run ruff check .
 poetry run ruff format --check .
+poetry run pydocstyle .
 poetry run mypy .
+poetry run python scripts/check_env_template.py
 
 make pre-commit      # pre-commit run --all-files
-make ci-checks        # весь набор проверок + тесты одной командой
+make env-check       # сверить .env.example с локальными .env* и с CI
+make ci-checks       # весь набор проверок + тесты одной командой
 ```
 
-`ruff.toml`/`[tool.mypy]` в `pyproject.toml` исключают из проверок `*/migrations/*`, `bot/tests/`, `api/tests/` и (только для mypy) `bot/vpn/utils/`.
+`ruff.toml`/`[tool.mypy]` в `pyproject.toml` исключают из проверок `*/migrations/*`, `bot/tests/`, `api/tests/` и (только для mypy) `bot/vpn/utils/`. Коды и исключения pydocstyle — в `[tool.pydocstyle]` в `pyproject.toml` (единый источник для pre-commit и CI).
+
+### Матрица версий в CI
+
+Job `lint` гоняется на трёх ячейках, из которых блокирующая — одна:
+
+| Python | Poetry | Блокирует | Зачем |
+|---|---|---|---|
+| 3.12 | 1.8.0 | да | ровно то, что крутится в контейнерах (`python:3.12-slim` + `POETRY_VERSION` из Dockerfile) и на хосте (Ubuntu 24.04 → Python 3.12) |
+| 3.12 | latest | нет | `poetry.lock` сгенерирован уже Poetry 2.x (`lock-version = 2.1`), так что ломаться может пара «новый poetry / старый формат» |
+| 3.14 | latest | нет | Python 3.14 — дефолт в Ubuntu 26.04 LTS; чтобы переезд на новый сервер не стал сюрпризом, но и не блокировал сегодняшний деплой |
+
+Неблокирующие ячейки помечены `continue-on-error: true` — они краснеют в логе, но
+не держат `test` и деплой.
+
+### Сверка `.env.example`
+
+Сами `.env*` в git не лежат, поэтому шаблон легко разъезжается с боевым окружением.
+`scripts/check_env_template.py` сверяет `.env.example` с переменными, которые видно
+в репозитории: что CI пишет в `.env`/`.env.dev` при деплое и что передаёт тестовым
+джобам. С флагом `--local` (так зовёт `make env-check`) добавляет к сверке локальные
+`.env`, `.env.dev`, `.env.local`, `.env.test`. Если переменная нужна в шаблоне
+намеренно, но нигде не задаётся (как `TELEMT_SECRET_HELLO`, который читает не
+приложение, а контейнер telemt), — её место в словаре `TEMPLATE_ONLY` внутри скрипта.
 
 ## Платежи
 

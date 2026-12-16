@@ -45,10 +45,14 @@ poetry run black --check .
 poetry run isort --check-only --profile black .
 poetry run ruff check .
 poetry run ruff format --check .
+poetry run pydocstyle .
 poetry run mypy .
+poetry run python scripts/check_env_template.py   # .env.example vs. the vars CI sets
 ```
 
-`ruff.toml` and `pyproject.toml`'s `[tool.mypy]` both exclude `*/migrations/*`, `bot/tests/`, and `api/tests/` from checks — don't expect those directories to be clean under mypy.
+`ruff.toml` and `pyproject.toml`'s `[tool.mypy]` both exclude `*/migrations/*`, `bot/tests/`, and `api/tests/` from checks — don't expect those directories to be clean under mypy. pydocstyle's codes and excluded directories live in `[tool.pydocstyle]` in `pyproject.toml` — a single source for both pre-commit and CI. The pre-commit hook deliberately runs `pydocstyle .` with `pass_filenames: false`: `match_dir` only filters directory traversal and is ignored for explicitly passed filenames, so passing a file list would drag the migrations back in.
+
+`.env*` files are gitignored, so `.env.example` drifts silently. `scripts/check_env_template.py` compares it against the variables visible in the repo: what the deploy jobs write into `.env`/`.env.dev` and what the test jobs pass as step `env:`. A variable that belongs in the template but is deliberately set nowhere goes into the script's `TEMPLATE_ONLY` dict with a reason. `make env-check` runs it with `--local`, which additionally folds in the local `.env*` files.
 
 ### Database migrations
 

@@ -1,8 +1,11 @@
 # --- Base image ---
 FROM python:3.12-slim
 
-# Настройки Poetry — .venv будет внутри проекта
-ENV POETRY_VERSION=1.8.0 \
+# Настройки Poetry — .venv будет внутри проекта.
+# Версия должна совпадать с дефолтом в .github/actions/setup-poetry (там её
+# ставит CI) и с той, которой сгенерирован poetry.lock (lock-version 2.1):
+# Poetry 1.8 читает такой lock лишь с предупреждением о несовместимости.
+ENV POETRY_VERSION=2.5.3 \
     POETRY_NO_INTERACTION=1 \
     POETRY_VIRTUALENVS_CREATE=true \
     POETRY_VIRTUALENVS_IN_PROJECT=true \
@@ -34,8 +37,11 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Копируем декларации зависимостей
 COPY pyproject.toml poetry.lock ./
 
-# Устанавливаем зависимости (без dev)
-RUN poetry install --without dev --no-cache
+# Устанавливаем зависимости (без dev).
+# --no-root: сам vpn-bot как пакет не ставим — на этом шаге в образе лежат
+# только pyproject.toml и poetry.lock, а каталога с пакетом и README.md нет.
+# Poetry 1.8 ограничивался предупреждением, 2.x на этом падает.
+RUN poetry install --without dev --no-root --no-cache
 
 # Копируем проект целиком
 COPY bot/ bot/
