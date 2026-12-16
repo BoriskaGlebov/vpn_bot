@@ -1,5 +1,6 @@
 from collections.abc import Mapping
-from typing import NamedTuple, Protocol
+from dataclasses import dataclass
+from typing import Protocol
 
 from bot.vpn.utils.awgr.exceptions import AwgrError
 
@@ -12,7 +13,8 @@ class ExitResolver(Protocol):
         ...
 
 
-class ExitCheck(NamedTuple):
+@dataclass(frozen=True, slots=True)
+class ExitCheck:
     """Результат сверки `cascade_exit` одной ноды с выходами панели.
 
     Attributes
