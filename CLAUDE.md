@@ -81,8 +81,10 @@ alembic revision --autogenerate -m "message"
 ### Running the services locally
 
 ```bash
-python bot/main.py     # aiogram bot + FastAPI, http://localhost:8088/bot/docs
-python api/main.py      # internal API + SQLAdmin, http://localhost:8089/api/docs
+# Both entry points use absolute `bot.`/`api.` imports, so they must be run as modules —
+# `python bot/main.py` puts `bot/` itself on sys.path and dies with `No module named 'bot'`.
+python -m bot.main     # aiogram bot + FastAPI, http://localhost:8088/bot/docs
+python -m api.main     # internal API + SQLAdmin, http://localhost:8089/api/docs
 ```
 
 Or via Docker Compose (`docker-compose.{develop,local,prod,common}.yml`), e.g.:

@@ -155,9 +155,11 @@ cp .env.example .env
 # Миграции
 alembic upgrade head    # или: make rev-up
 
-# Запуск обоих сервисов (в двух терминалах)
-python bot/main.py      # http://localhost:8088/bot/docs
-python api/main.py      # http://localhost:8089/api/docs
+# Запуск обоих сервисов (в двух терминалах). Именно через -m: оба main.py
+# используют абсолютные импорты (bot.*, api.*), а `python bot/main.py` кладёт
+# в sys.path сам каталог bot/ и падает с ModuleNotFoundError: No module named 'bot'.
+python -m bot.main      # http://localhost:8088/bot/docs  (или make run-bot)
+python -m api.main      # http://localhost:8089/api/docs  (или make run-api)
 ```
 
 Либо через Docker Compose — см. [«Запуск»](#запуск).
