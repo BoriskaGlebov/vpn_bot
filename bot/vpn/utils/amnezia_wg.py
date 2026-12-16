@@ -12,12 +12,12 @@ from typing import Any
 import aiofiles
 
 from bot.core.config import logger
-from bot.vpn.utils import config_bundle
 from bot.vpn.utils.amnezia_exceptions import (
     AmneziaConfigError,
     AmneziaError,
     AmneziaSSHError,
 )
+from bot.vpn.utils.config_bundle import write_conf, write_qr_code, write_vpn_link
 from bot.vpn.utils.ssh_transport import AsyncContainerShellClient
 
 
@@ -558,9 +558,7 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
         config_text = await self._generate_wg_config(
             new_ip, private_key, pub_server_key, preshared_key
         )
-        return await config_bundle.write_conf(
-            filename, self.location_prefix, config_text
-        )
+        return await write_conf(filename, self.location_prefix, config_text)
 
     @staticmethod
     def _encode_vpn_uri(payload: dict[str, Any]) -> str:
@@ -663,9 +661,7 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
             ],
         }
         vpn_uri = self._encode_vpn_uri(payload)
-        return await config_bundle.write_vpn_link(
-            filename, self.location_prefix, vpn_uri
-        )
+        return await write_vpn_link(filename, self.location_prefix, vpn_uri)
 
     async def _save_qr_code(self, filename: str, config_text: str) -> Path:
         """Генерирует QR-код с конфигом AmneziaWG и сохраняет его как PNG.
@@ -685,9 +681,7 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
             Path: путь к временному PNG-файлу для его последующего удаления.
 
         """
-        return await config_bundle.write_qr_code(
-            filename, self.location_prefix, config_text
-        )
+        return await write_qr_code(filename, self.location_prefix, config_text)
 
     async def _save_wg_config_bundle(
         self,
