@@ -497,3 +497,43 @@ async def test_connection_error_maps_to_request_error(mocker):
         await adapter.fetch_state()
 
     assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_used_totp_code_is_retried_with_next_code(mocker):
+    """Код TOTP одноразовый: панель отвергла использованный — ждём следующий.
+
+    `totp.check_and_use` на панели запоминает последний использованный
+    30-секундный интервал, поэтому два входа подряд (например, перезапуск
+    бота при деплое) натыкались бы на «неверный код» при верном секрете.
+    """
+    adapter, api_client = _adapter(mocker, totp_secret=TOTP_SECRET)
+    api_client.get.side_effect = [_http_error(401), ({}, 200)]
+    api_client.post.side_effect = [
+        _http_error(403, "{'detail': {'$t': 'err.wrong_code', 'p': {}}}"),
+        ({"ok": True}, 200),
+    ]
+    sleep = mocker.patch(
+        "bot.vpn.utils.awgr.adapter.asyncio.sleep", new=mocker.AsyncMock()
+    )
+
+    await adapter.fetch_state()
+
+    assert api_client.post.await_count == 2
+    # Ждём именно до следующего интервала, а не фиксированную паузу.
+    assert 0 < sleep.await_args.args[0] <= 31
+
+
+@pytest.mark.asyncio
+async def test_wrong_password_is_not_retried(mocker):
+    """Неверный пароль не «дожидается следующего кода» — это не коллизия кода."""
+    adapter, api_client = _adapter(mocker, totp_secret=TOTP_SECRET)
+    api_client.get.side_effect = _http_error(401)
+    api_client.post.side_effect = _http_error(
+        403, "{'detail': {'$t': 'err.wrong_password', 'p': {}}}"
+    )
+
+    with pytest.raises(AwgrAuthError, match="err.wrong_password"):
+        await adapter.fetch_state()
+
+    assert api_client.post.await_count == 1

@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +22,9 @@ from bot.vpn.utils.awgr.schemas import AwgrClientConfig, AwgrExit
 # текстом (`user_errors` в её `app/panel.py`), а не как 404, поэтому «клиента
 # уже нет» отличается от «панель отказала» только по этому ключу.
 PANEL_NOT_FOUND = "err.not_found"
+
+# Ключ сообщения панели о неверном/уже использованном коде TOTP.
+PANEL_WRONG_CODE = "err.wrong_code"
 
 # «Как у всех» — клиент идёт по общим правилам и балансировщику панели
 # (значение `outbound` для кнопки RU auto).
@@ -88,6 +92,20 @@ class AwgRouterAdapter:
         """Текущий код TOTP, либо `None`, если 2FA на панели не настроена."""
         return self._totp.now() if self._totp else None
 
+    def _seconds_to_next_code(self) -> float:
+        """Сколько ждать до следующего кода TOTP (с запасом в секунду)."""
+        step = self._totp.interval if self._totp else 30
+        return step - (time.time() % step) + 1
+
+    async def _post_login(self) -> dict[str, Any]:
+        """Отправляет пароль и текущий код, возвращает тело ответа панели."""
+        payload: dict[str, Any] = {"password": self._password}
+        code = self._code()
+        if code is not None:
+            payload["code"] = code
+        data, _ = await self.api_client.post(self._url("/api/login"), json=payload)
+        return data
+
     async def _login(self, seen_session: int) -> None:
         """Авторизуется в панели, если этого ещё не сделал другой запрос.
 
@@ -107,17 +125,35 @@ class AwgRouterAdapter:
             if self._session_id != seen_session:
                 return
 
-            payload: dict[str, Any] = {"password": self._password}
-            code = self._code()
-            if code is not None:
-                payload["code"] = code
-
             try:
-                data, _ = await self.api_client.post(
-                    self._url("/api/login"), json=payload
-                )
+                data = await self._post_login()
             except APIClientHTTPError as exc:
-                raise AwgrAuthError(reason=exc.error.message) from exc
+                if self._totp is None or PANEL_WRONG_CODE not in exc.error.message:
+                    raise AwgrAuthError(reason=exc.error.message) from exc
+                # Панель принимает каждый код TOTP ровно один раз (запоминает
+                # последний использованный 30-секундный интервал, см.
+                # `totp.check_and_use`). Если бот уже входил в этом интервале
+                # — например, перезапустился дважды подряд при деплое — тот же
+                # код отвергается, хотя секрет верный. Ждём следующий код и
+                # пробуем один раз: иначе выдача конфигов падала бы «неверной
+                # авторизацией» на ровном месте.
+                wait = self._seconds_to_next_code()
+                logger.warning(
+                    "Панель не приняла код TOTP (использован в этом интервале) "
+                    "— повтор через {:.0f} с",
+                    wait,
+                )
+                await asyncio.sleep(wait)
+                try:
+                    data = await self._post_login()
+                except APIClientHTTPError as retry_exc:
+                    raise AwgrAuthError(reason=retry_exc.error.message) from retry_exc
+                except APIClientConnectionError as retry_exc:
+                    raise AwgrRequestError(
+                        action="POST /api/login",
+                        reason=str(retry_exc),
+                        status_code=502,
+                    ) from retry_exc
             except APIClientConnectionError as exc:
                 raise AwgrRequestError(
                     action="POST /api/login", reason=str(exc), status_code=502

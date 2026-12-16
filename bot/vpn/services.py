@@ -1,7 +1,10 @@
 import asyncio
+import uuid
 from collections.abc import Callable, Iterable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from aiogram.types import User as TGUser
 from loguru import logger
@@ -24,7 +27,10 @@ from bot.vpn.utils.amnezia_wg import (
     AsyncSSHClientWG2,
     AsyncSSHClientWG3,
 )
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.config_bundle import write_bundle
 from bot.vpn.utils.mtproto import HostDockerSSHClient, MTProtoProxy
+from bot.vpn.utils.panel_protocol import PanelAdapter
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
 
@@ -95,12 +101,14 @@ class VPNService:
         - генерацию VPN/WireGuard-конфигураций
         - создание MTProto proxy-ссылок
         - выдачу и продление подписок Remnawave
+        - каскадную выдачу локаций через панель AWG-Router
         - сохранение конфигураций в БД
 
     Attributes
         api_adapter: Адаптер для работы с VPN API.
         user_adapter: Адаптер для работы с пользователями.
         remnawave: Адаптер панели Remnawave.
+        awgr: Адаптер панели AWG-Router (каскадная выдача локаций).
 
     """
 
@@ -109,6 +117,7 @@ class VPNService:
         adapter: VPNAPIAdapter,
         user_adapter: UsersAPIAdapter,
         remnawave: RemnawaveAdapter | None = None,
+        awgr: AwgRouterAdapter | None = None,
     ) -> None:
         """Инициализирует сервис управления VPN-конфигурациями.
 
@@ -119,11 +128,37 @@ class VPNService:
                 не включена — выдача Remnawave-подписки в этом случае
                 недоступна (`generate_remnawave_subscription` поднимет
                 `AppError`), а кнопка в клавиатуре не появляется.
+            awgr: Адаптер панели AWG-Router (каскад). `None`, если секции
+                `[awgr]` нет или она выключена — кнопки локаций в этом случае
+                работают прежним прямым путём по SSH, даже если у ноды задан
+                `cascade_exit`.
 
         """
         self.api_adapter = adapter
         self.user_adapter = user_adapter
         self.remnawave = remnawave
+        self.awgr = awgr
+
+    def cascade_exit_for(self, node: VPNNode) -> str | None:
+        """Выход панели для локации, если её выдача идёт каскадом.
+
+        Единая точка решения «каскад или прямой путь» для роутера и сервиса:
+        каскад включается, только когда у ноды задан `cascade_exit` И
+        интеграция с панелью включена. Иначе нода с `cascade_exit` при
+        выключенной секции `[awgr]` давала бы отказ вместо прежней прямой
+        выдачи.
+
+        Args:
+            node: Конфигурация ноды-локации.
+
+        Returns
+            str | None: Значение `cascade_exit` ноды либо `None`, если
+                локация выдаётся прямым путём.
+
+        """
+        if self.awgr is None:
+            return None
+        return node.cascade_exit
 
     async def _register(self, tg_user: TGUser) -> SUserOut:
         """Регистрирует пользователя в `api/` и возвращает его запись."""
@@ -341,6 +376,141 @@ class VPNService:
 
         return file_path1, file_path2, file_path3, pub_key
 
+    async def generate_cascade_config(
+        self,
+        tg_user: TGUser,
+        server_info: VPNNode,
+        node_name: str,
+    ) -> tuple[Path, Path, Path, str]:
+        """Выдаёт конфиг локации через каскад: РФ-вход плюс выход этой страны.
+
+        Пользователь подключается к панели AWG-Router на РФ-входе, а она
+        уводит его трафик на выход нужной страны (`cascade_exit` ноды).
+        Файлы те же три, что у прямого пути, и с теми же именами — для
+        пользователя кнопка не меняется.
+
+        Алгоритм работы:
+            1. Требует действующую подписку и свободный слот конфига
+               (`_require_slot_and_subscription`) — те же гейты, что у
+               панельной выдачи Remnawave.
+            2. Приводит `cascade_exit` ноды к идентификатору выхода панели
+               (принимается имя, интерфейс или id).
+            3. Заводит клиента на панели: выход, срок из `end_date` подписки,
+               заметка с `tg_id` для связи записи панели с пользователем.
+            4. Забирает у панели текст `.conf` и готовую ссылку `vpn://`.
+            5. Пишет файлы и сохраняет `VPNConfig` в БД.
+            6. При ошибке записи в БД удаляет клиента на панели, чтобы не
+               оставлять доступ, которого нет в учёте.
+
+        Args:
+            tg_user: Telegram-пользователь.
+            server_info: Конфигурация ноды-локации (нужен `cascade_exit` и
+                `location_prefix` для имён файлов).
+            node_name: Ключ ноды в `settings_bot.vpn.nodes` — пишется в
+                `VPNConfig.node_name`, по нему админка показывает страну.
+
+        Returns
+            tuple[Path, Path, Path, str]: Пути к `.conf`, `.vpn`, QR-коду и
+                публичный ключ клиента панели.
+
+        Raises
+            AppError: Интеграция с панелью выключена либо у ноды не задан
+                `cascade_exit`.
+            VPNLimitError: Достигнут лимит конфигов тарифа.
+            SubscriptionNotFoundError: Нет действующей подписки.
+            AwgrError: Ошибка панели AWG-Router.
+            APIClientError: Ошибка сохранения конфига в БД (после попытки
+                отката на панели).
+
+        """
+        exit_ref = self.cascade_exit_for(server_info)
+        if self.awgr is None or exit_ref is None:
+            raise AppError(
+                f"Каскад не настроен для локации {node_name}: "
+                f"нет секции [awgr] либо не задан cascade_exit"
+            )
+
+        logger.info(
+            "Генерация каскадного конфига tg_id={} loc={}", tg_user.id, node_name
+        )
+
+        user, sub = await self._require_slot_and_subscription(tg_user)
+        end = subscription_end_aware(sub)
+
+        exit_id = await self.awgr.resolve_exit(exit_ref)
+        file_stem = uuid.uuid4().hex[:6]
+        client_name = f"{user.username or user.telegram_id}_{file_stem}"
+
+        public_key = await self.awgr.add_new_config(
+            name=client_name,
+            exit_id=exit_id,
+            expires_at=end,
+            note=f"tg_id={user.telegram_id}",
+        )
+
+        try:
+            config = await self.awgr.fetch_config(public_key)
+            file_conf, file_vpn, file_qr = await write_bundle(
+                name=file_stem,
+                location_prefix=server_info.location_prefix,
+                conf_text=config.conf,
+                vpn_link=config.link,
+            )
+            await self.api_adapter.add_config(
+                tg_id=user.telegram_id,
+                file_name=(f"{file_conf.name} / {file_vpn.name} / {file_qr.name}"),
+                pub_key=public_key,
+                node_name=node_name,
+                backend=VPNBackend.AWGR,
+                protocol=self._cascade_protocol(),
+                config_ids=[public_key],
+            )
+        except (APIClientError, AppError):
+            logger.error(
+                "Каскадный конфиг не сохранён tg_id={} — откат клиента панели pk={}",
+                tg_user.id,
+                public_key,
+            )
+            try:
+                await self.awgr.delete_config(public_key)
+            except PanelError as rollback_exc:
+                # Откат не подменяет исходную ошибку — наверх уходит причина
+                # отказа. Клиент остаётся на панели, нужна ручная очистка,
+                # и это фиксируется только логом.
+                logger.critical(
+                    "Откат клиента панели не удался (остался на панели, "
+                    "удалить вручную) tg_id={} pk={}: {}",
+                    tg_user.id,
+                    public_key,
+                    rollback_exc,
+                )
+            raise
+
+        logger.info("Каскадный конфиг выдан tg_id={} pk={}", tg_user.id, public_key)
+        return file_conf, file_vpn, file_qr, public_key
+
+    @staticmethod
+    def _cascade_protocol() -> str:
+        """Протокол каскадного конфига для `VPNConfig.protocol`.
+
+        Берётся версия протокола РФ-входа (`[awgr] entry_node`), а не ноды
+        страны: клиент подключается именно к входу, его `awg0.conf` и задаёт
+        набор параметров обфускации. Если нода входа не сконфигурирована —
+        пустая строка, чтобы выдача не падала из-за поля, нужного только для
+        отображения в админке.
+
+        Returns
+            str: Значение `VPNProtocol` (например "wg_v3") либо "".
+
+        """
+        awgr = settings_bot.awgr
+        if awgr is None:
+            return ""
+        entry = settings_bot.vpn.get_optional(awgr.entry_node)
+        if entry is None:
+            return ""
+        return VPNProtocol.for_wg(entry.protocol_version).value
+
     async def get_mtproto_url(
         self, ssh_client_factory: type[HostDockerSSHClient], server_info: VPNNode
     ) -> str:
@@ -520,24 +690,27 @@ class VPNService:
 
         return subscription_url
 
-    def _adapter_for(self, cfg: SVPNConfigOut) -> RemnawaveAdapter | None:
+    def _adapter_for(self, cfg: SVPNConfigOut) -> PanelAdapter | None:
         """Возвращает адаптер панели для конкретной VPN-конфигурации.
 
-        Панельный бэкенд остался один — Remnawave. AmneziaWG сюда не
-        маршрутизируется (управляется по SSH, а не через панель), поэтому
-        для него возвращается `None`.
+        Панельных бэкенда два — Remnawave и каскад AWG-Router; оба отдаются
+        как `PanelAdapter`, чтобы вызывающий код не ветвился по типу адаптера.
+        Прямая AmneziaWG сюда не маршрутизируется (управляется по SSH, а не
+        через панель), поэтому для неё возвращается `None`.
 
         Args:
             cfg: VPN-конфиг из БД.
 
         Returns
-            RemnawaveAdapter | None: Адаптер панели, либо `None`, если
-                бэкенд не панельный или интеграция отключена — вызывающий
-                код должен деградировать до "пропустить этот конфиг".
+            PanelAdapter | None: Адаптер панели, либо `None`, если бэкенд не
+                панельный или интеграция отключена — вызывающий код должен
+                деградировать до "пропустить этот конфиг".
 
         """
         if cfg.backend == VPNBackend.REMNAWAVE:
             return self.remnawave
+        if cfg.backend == VPNBackend.AWGR:
+            return self.awgr
         return None
 
     async def sync_remnawave_tier(self, user: SUserOut) -> None:
@@ -680,8 +853,8 @@ class VPNService:
                 небезопасно.
 
         """
-        if config.backend == VPNBackend.REMNAWAVE:
-            return await self._delete_from_remnawave(config)
+        if config.backend in (VPNBackend.REMNAWAVE, VPNBackend.AWGR):
+            return await self._delete_from_panel(config)
 
         async with ssh_lock:
             deleted, had_error = await self._delete_from_ssh_nodes(
@@ -698,19 +871,19 @@ class VPNService:
         )
         return deleted
 
-    async def _delete_from_remnawave(self, config: SVPNConfigOut) -> bool:
-        """Удаляет Remnawave-конфиг на панели по его `config_ids`.
+    async def _delete_from_panel(self, config: SVPNConfigOut) -> bool:
+        """Удаляет панельный конфиг (Remnawave или каскад) по его `config_ids`.
 
-        Remnawave — одна панель, а не перебор нод: адаптер берётся через
-        `_adapter_for`. Если интеграция отключена (`remnawave=None`) —
-        подтвердить удаление на панели нечем, поэтому поднимается
-        `VPNConfigDeletionFailedError`, чтобы не потерять запись в БД.
+        Панель одна, а не перебор нод: адаптер берётся через `_adapter_for`.
+        Если нужная интеграция отключена — подтвердить удаление нечем,
+        поэтому поднимается `VPNConfigDeletionFailedError`, чтобы не потерять
+        запись в БД при живом доступе на панели.
 
         Args:
-            config: Remnawave-конфиг (`backend=remnawave`) для удаления.
+            config: Панельный конфиг (`backend` — `remnawave` либо `awgr`).
 
         Returns
-            bool: True, если пользователь был найден и удалён на панели;
+            bool: True, если клиент был найден и удалён на панели;
             False, если его там уже не было (а ошибок связи не случилось).
 
         Raises
@@ -722,21 +895,33 @@ class VPNService:
         adapter = self._adapter_for(config)
         if adapter is None:
             logger.warning(
-                "Remnawave-конфиг {}, но интеграция отключена — удаление не подтверждено",
+                "Конфиг {} бэкенда {}, но интеграция отключена — "
+                "удаление не подтверждено",
                 config.file_name,
+                config.backend,
             )
             raise VPNConfigDeletionFailedError(file_name=config.file_name)
 
+        # Лок только для Remnawave: её адаптер исторически сериализует свои
+        # записи здесь. Панель AWG-Router сериализует изменения сама
+        # (`engine.lock` на её стороне), и свой лок тут ничего не защищал бы.
+        guard: AbstractAsyncContextManager[Any] = (
+            remnawave_lock if config.backend == VPNBackend.REMNAWAVE else nullcontext()
+        )
+
         deleted = False
         had_error = False
-        async with remnawave_lock:
+        async with guard:
             for config_id in config.config_ids or []:
                 try:
                     if await adapter.delete_config(config_id=config_id):
                         deleted = True
                 except PanelError as exc:
                     logger.warning(
-                        "Ошибка удаления Remnawave config_id={}: {}", config_id, exc
+                        "Ошибка удаления config_id={} на панели {}: {}",
+                        config_id,
+                        config.backend,
+                        exc,
                     )
                     had_error = True
 

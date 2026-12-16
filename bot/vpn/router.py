@@ -1,4 +1,6 @@
 from collections.abc import Awaitable, Callable
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot, F
@@ -15,7 +17,7 @@ from aiogram.types import User as TgUser
 from aiogram.utils.chat_action import ChatActionSender
 from loguru._logger import Logger
 
-from bot.core.config import VPNNode, settings_bot
+from bot.core.config import settings_bot
 from bot.core.filters import IsPremium
 from bot.integrations.redis_client import RedisClient
 from bot.subscription.keyboards.inline_kb import subscription_options_kb
@@ -27,7 +29,7 @@ from bot.users.utils.text_generator import vpn_button_text
 from bot.utils.base_router import BaseRouter
 from bot.vpn.keyboards.inline_kb import subscription_url_kb
 from bot.vpn.keyboards.markup_kb import premium_locations_kb
-from bot.vpn.services import SSHClientFactory, VPNService, ssh_client_factory_for
+from bot.vpn.services import VPNService, ssh_client_factory_for
 from shared.enums.vpn_enum import VPNBackend
 
 m_vpn = settings_bot.messages.modes.vpn
@@ -152,23 +154,22 @@ class VPNRouter(BaseRouter):
         self,
         *,
         message: Message,
-        user: TgUser,
         state: FSMContext,
-        ssh_client_factory: SSHClientFactory,
-        server_info: VPNNode,
-        node_name: str,
+        generate: Callable[[], Awaitable[tuple[Path, Path, Path, str]]],
         redis_key: str,
         start_text: str,
     ) -> None:
-        """Генерирует и отправляет VPN конфигурацию пользователю.
+        """Получает конфиг у сервиса и отправляет файлы пользователю.
+
+        Сама генерация передаётся вызывающим (`generate`): путей два —
+        прямой по SSH в контейнер ноды и каскадный через панель AWG-Router —
+        а отправка трёх файлов, очистка FSM и снятие Redis-лока у них общие.
 
         Args:
             message (Message): входящее сообщение Telegram.
-            user (TgUser): пользователь Telegram.
             state (FSMContext): FSM состояние.
-            ssh_client_factory (SSHClientFactory): фабрика SSH клиента.
-            server_info (VPNNode): конфигурация сервера VPN.
-            node_name (str): имя ноды (ключ в settings_bot.vpn.nodes).
+            generate: Корутина выдачи конфига — возвращает пути к `.conf`,
+                `.vpn`, QR-коду и идентификатор конфига.
             redis_key (str): ключ блокировки генерации.
             start_text (str): текст начала процесса.
 
@@ -189,17 +190,7 @@ class VPNRouter(BaseRouter):
             )
 
             try:
-                (
-                    file_path1,
-                    file_path2,
-                    file_path3,
-                    pub_key,
-                ) = await self.vpn_service.generate_user_config(
-                    tg_user=user,
-                    ssh_client_factory=ssh_client_factory,
-                    server_info=server_info,
-                    node_name=node_name,
-                )
+                file_path1, file_path2, file_path3, _ = await generate()
 
                 try:
                     await message.answer(text=m_vpn.config_ready)
@@ -236,12 +227,19 @@ class VPNRouter(BaseRouter):
         state: FSMContext,
         location: str,
     ) -> None:
-        """Генерация конфигурации AmneziaWG.
+        """Выдаёт конфиг AmneziaWG для локации — каскадом либо напрямую.
+
+        Путь выбирается по `cascade_exit` ноды (см.
+        `VPNService.cascade_exit_for`): задан и панель включена — клиент
+        заводится на РФ-входе AWG-Router, а трафик уходит на выход этой
+        страны; не задан — прежняя прямая генерация по SSH в контейнер самой
+        ноды. Файлы и сообщения у обоих путей одинаковые: для пользователя
+        кнопка не меняется.
 
         Steps:
-            1. Определение сервера
+            1. Определение сервера и пути выдачи
             2. Проверка Redis lock
-            3. Генерация WG конфигурации
+            3. Генерация конфигурации
             4. Отправка файла пользователю
 
         Args:
@@ -257,18 +255,40 @@ class VPNRouter(BaseRouter):
 
         """
         server_info = settings_bot.vpn.get(name=location)
+        cascade = self.vpn_service.cascade_exit_for(server_info) is not None
 
-        redis_key = f"vpn:config:{user.id}:amnezia_wg"
+        # Ключ лока включает путь и локацию: у каскада конфиг свой на каждую
+        # страну, и общий ключ `amnezia_wg` не давал бы выпустить вторую
+        # локацию, пока идёт выдача первой.
+        redis_key = (
+            f"vpn:config:{user.id}:awgr:{location}"
+            if cascade
+            else f"vpn:config:{user.id}:amnezia_wg"
+        )
         acquired_check = await self._check_acquired(redis_key, message)
         if not acquired_check:
             return
+
+        if cascade:
+            generate = partial(
+                self.vpn_service.generate_cascade_config,
+                tg_user=user,
+                server_info=server_info,
+                node_name=location,
+            )
+        else:
+            generate = partial(
+                self.vpn_service.generate_user_config,
+                tg_user=user,
+                ssh_client_factory=ssh_client_factory_for(server_info),
+                server_info=server_info,
+                node_name=location,
+            )
+
         await self._handle_vpn_config(
             message=message,
-            user=user,
             state=state,
-            ssh_client_factory=ssh_client_factory_for(server_info),
-            server_info=server_info,
-            node_name=location,
+            generate=generate,
             redis_key=redis_key,
             start_text=m_vpn.amnezia_wg,
         )

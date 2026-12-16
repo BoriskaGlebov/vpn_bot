@@ -249,6 +249,7 @@ class Container:
             adapter=self.vpn_adapter,
             user_adapter=self.user_adapter,
             remnawave=self.remnawave,
+            awgr=self.awgr,
         )
         self.subscription_service = SubscriptionService(
             adapter=self.subscription_adapter,
