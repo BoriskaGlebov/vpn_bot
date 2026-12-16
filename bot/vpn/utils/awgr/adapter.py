@@ -307,6 +307,7 @@ class AwgRouterAdapter:
         exit_id: str | None = None,
         expires_at: datetime | None = None,
         note: str = "",
+        host: str = "",
     ) -> str:
         """Заводит клиента на панели и сразу настраивает его маршрут и срок.
 
@@ -322,6 +323,9 @@ class AwgRouterAdapter:
                 маршрут выбирают общие правила и балансировщик панели.
             expires_at: Момент окончания доступа. `None` — без срока.
             note: Заметка к клиенту на панели (до 120 символов).
+            host: Адрес сервера в конфиге этого клиента (домен РФ-входа).
+                Пустой — панель подставит свой адрес. Значение обязано быть
+                среди её адресов, иначе создание клиента отклоняется.
 
         Returns
             str: Публичный ключ клиента — его идентификатор во всех
@@ -332,7 +336,10 @@ class AwgRouterAdapter:
             AwgrRequestError: Ошибка HTTP или соединения.
 
         """
-        created, _ = await self._request("POST", "/api/users", json={"name": name})
+        payload: dict[str, Any] = {"name": name}
+        if host:
+            payload["host"] = host
+        created, _ = await self._request("POST", "/api/users", json=payload)
         public_key = str(created.get("public_key") or "")
         if not public_key:
             raise AwgrRequestError(

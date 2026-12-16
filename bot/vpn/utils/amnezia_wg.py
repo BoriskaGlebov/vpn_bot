@@ -1,10 +1,7 @@
-import base64
 import ipaddress
 import json
 import shlex
-import struct
 import uuid
-import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +14,7 @@ from bot.vpn.utils.amnezia_exceptions import (
     AmneziaError,
     AmneziaSSHError,
 )
+from bot.vpn.utils.amnezia_link import build_vpn_link, encode_vpn_uri
 from bot.vpn.utils.config_bundle import write_conf, write_qr_code, write_vpn_link
 from bot.vpn.utils.ssh_transport import AsyncContainerShellClient
 
@@ -562,12 +560,9 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
 
     @staticmethod
     def _encode_vpn_uri(payload: dict[str, Any]) -> str:
-        """Кодирует JSON-конфиг в формат ссылки/файла AmneziaVPN (``vpn://...``).
+        """Кодирует JSON-конфиг в формат ссылки AmneziaVPN (``vpn://...``).
 
-        Повторяет формат официального клиента: JSON сериализуется, сжимается
-        через zlib с 4-байтовым big-endian префиксом длины несжатых данных
-        (формат Qt ``qCompress``, который использует сам клиент) и
-        кодируется в URL-safe base64.
+        Формат общий с каскадным путём — см. `amnezia_link.encode_vpn_uri`.
 
         Args:
             payload (dict[str, Any]): Структура конфигурации AmneziaVPN.
@@ -576,10 +571,7 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
             str: Строка вида ``vpn://<base64>``.
 
         """
-        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        compressed = struct.pack(">I", len(raw)) + zlib.compress(raw)
-        encoded = base64.urlsafe_b64encode(compressed).decode().rstrip("=")
-        return f"vpn://{encoded}"
+        return encode_vpn_uri(payload)
 
     async def _save_vpn_config(
         self,
@@ -605,62 +597,15 @@ class AsyncSSHClientWG(AsyncContainerShellClient):
         config_text, fields, listen_port = await self._build_wg_config(
             new_ip, private_key, pub_server_key, preshared_key
         )
-
-        dns1, _, dns2 = self.DNS_SERVERS.partition(", ")
-
-        last_config: dict[str, Any] = {
-            "config": config_text,
-            "hostName": self.host,
-            "port": listen_port,
-            "client_priv_key": fields.get("PrivateKey", ""),
-            "client_ip": fields.get("Address", ""),
-            "server_pub_key": fields.get("PublicKey", ""),
-            "allowed_ips": [
-                ip.strip()
-                for ip in fields.get("AllowedIPs", "").split(",")
-                if ip.strip()
-            ],
-        }
-        psk = fields.get("PresharedKey") or fields.get("PreSharedKey")
-        if psk:
-            last_config["psk_key"] = psk
-        if "PersistentKeepalive" in fields:
-            last_config["persistent_keep_alive"] = fields["PersistentKeepalive"]
-
-        known_fields = {
-            "Address",
-            "DNS",
-            "PrivateKey",
-            "PublicKey",
-            "PresharedKey",
-            "PreSharedKey",
-            "AllowedIPs",
-            "Endpoint",
-            "PersistentKeepalive",
-        }
-        for key, value in fields.items():
-            if key not in known_fields:
-                last_config[key] = value
-
-        payload = {
-            "defaultContainer": self.container,
-            "description": self.location_prefix,
-            "dns1": dns1 or "1.1.1.1",
-            "dns2": dns2 or "1.0.0.1",
-            "hostName": self.host,
-            "containers": [
-                {
-                    "container": self.container,
-                    "awg": {
-                        "last_config": json.dumps(last_config, ensure_ascii=False),
-                        "isThirdPartyConfig": True,
-                        "port": str(listen_port),
-                        "transport_proto": "udp",
-                    },
-                }
-            ],
-        }
-        vpn_uri = self._encode_vpn_uri(payload)
+        vpn_uri = build_vpn_link(
+            conf_text=config_text,
+            fields=fields,
+            host=self.host,
+            port=listen_port,
+            container=self.container,
+            description=self.location_prefix,
+            dns_servers=self.DNS_SERVERS,
+        )
         return await write_vpn_link(filename, self.location_prefix, vpn_uri)
 
     async def _save_qr_code(self, filename: str, config_text: str) -> Path:

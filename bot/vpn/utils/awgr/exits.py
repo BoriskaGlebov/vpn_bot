@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from bot.vpn.utils.awgr.exceptions import AwgrError
 
@@ -11,6 +11,41 @@ class ExitResolver(Protocol):
     async def resolve_exit(self, ref: str) -> str:
         """Возвращает идентификатор выхода по ссылке из конфига."""
         ...
+
+    async def fetch_state(self) -> dict[str, Any]:
+        """Возвращает состояние панели."""
+        ...
+
+
+async def check_client_host(adapter: ExitResolver, client_host: str) -> str:
+    """Проверяет, что панель примет заданный адрес сервера для клиентов.
+
+    Адрес (`[awgr] client_host`) обязан быть среди адресов панели: её
+    основного, выбранного «для всех» и дополнительных. Чужой адрес она
+    отклоняет при создании клиента, то есть выдача падала бы у первого же
+    пользователя. Проверка нужна и затем, что по умолчанию панель
+    подставляет клиентам свой внешний IP — при смене IP сервера все
+    выданные конфиги перестанут работать.
+
+    Args:
+        adapter: Адаптер панели.
+        client_host: Значение `[awgr] client_host`; пустое — проверять нечего.
+
+    Returns
+        str: Пустая строка, если всё в порядке, иначе текст проблемы для лога.
+
+    """
+    if not client_host:
+        return ""
+    state = await adapter.fetch_state()
+    choices = (state.get("hosts") or {}).get("choices") or []
+    if client_host in choices:
+        return ""
+    return (
+        f"адрес {client_host!r} не задан на панели (её адреса: {choices}) — "
+        f"добавьте его в «Сервер → Дополнительные адреса» либо выберите "
+        f"как адрес для клиентов, иначе панель отклонит создание клиента"
+    )
 
 
 @dataclass(frozen=True, slots=True)

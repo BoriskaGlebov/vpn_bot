@@ -33,7 +33,7 @@ from bot.users.services import UserService
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import VPNService
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
-from bot.vpn.utils.awgr.exits import check_cascade_exits
+from bot.vpn.utils.awgr.exits import check_cascade_exits, check_client_host
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 
 
@@ -299,8 +299,13 @@ class Container:
         этом не прерывается: панель бывает недоступна временно, а остальные
         сценарии бота (подписки, оплата, Remnawave) от неё не зависят.
         """
-        if self.awgr is None:
+        awgr_settings = settings_bot.awgr
+        if self.awgr is None or awgr_settings is None:
             return
+
+        problem = await check_client_host(self.awgr, awgr_settings.client_host)
+        if problem:
+            logger.error("Каскад: {}", problem)
 
         refs = {
             name: node.cascade_exit

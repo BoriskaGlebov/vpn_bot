@@ -22,6 +22,7 @@ from bot.users.adapter import UsersAPIAdapter
 from bot.users.schemas import SSubscriptionOut, SUser, SUserOut, SVPNConfigOut
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.utils.amnezia_exceptions import AmneziaError
+from bot.vpn.utils.amnezia_link import build_vpn_link, endpoint_port, parse_wg_conf
 from bot.vpn.utils.amnezia_wg import (
     AsyncSSHClientWG,
     AsyncSSHClientWG2,
@@ -441,11 +442,13 @@ class VPNService:
         file_stem = uuid.uuid4().hex[:6]
         client_name = f"{user.username or user.telegram_id}_{file_stem}"
 
+        awgr_settings = settings_bot.awgr
         public_key = await self.awgr.add_new_config(
             name=client_name,
             exit_id=exit_id,
             expires_at=end,
             note=f"tg_id={user.telegram_id}",
+            host=awgr_settings.client_host if awgr_settings else "",
         )
 
         try:
@@ -454,7 +457,7 @@ class VPNService:
                 name=file_stem,
                 location_prefix=server_info.location_prefix,
                 conf_text=config.conf,
-                vpn_link=config.link,
+                vpn_link=self._cascade_vpn_link(config.conf, server_info),
             )
             await self.api_adapter.add_config(
                 tg_id=user.telegram_id,
@@ -488,6 +491,47 @@ class VPNService:
 
         logger.info("Каскадный конфиг выдан tg_id={} pk={}", tg_user.id, public_key)
         return file_conf, file_vpn, file_qr, public_key
+
+    @staticmethod
+    def _cascade_vpn_link(conf_text: str, server_info: VPNNode) -> str:
+        """Собирает ссылку `vpn://…` каскадного конфига своими силами.
+
+        Готовую ссылку панель тоже отдаёт, но названием подключения в ней
+        идут восемь цифр от ключа клиента (`conf_label` в её `app/users.py`) —
+        в приложении туннель назывался бы "14998723". Пользователю нужна
+        локация, поэтому ссылка пересобирается из того же текста `.conf`
+        с `description = location_prefix`, как у прямого пути.
+
+        Адрес и порт берутся из `Endpoint` самого конфига, а не из настроек
+        бота: источник адреса один — панель (ей он задаётся через
+        `[awgr] client_host`), иначе `.conf` и `.vpn` могли бы разойтись.
+
+        Args:
+            conf_text: Текст `.conf`, который отдала панель.
+            server_info: Нода-локация — её `location_prefix` идёт в название
+                подключения.
+
+        Returns
+            str: Ссылка вида `vpn://<base64>`.
+
+        """
+        fields = parse_wg_conf(conf_text)
+        endpoint_host, _, _ = (fields.get("Endpoint") or "").rpartition(":")
+        awgr_settings = settings_bot.awgr
+        entry = (
+            settings_bot.vpn.get_optional(awgr_settings.entry_node)
+            if awgr_settings
+            else None
+        )
+        return build_vpn_link(
+            conf_text=conf_text,
+            fields=fields,
+            host=endpoint_host.strip("[]"),
+            port=endpoint_port(fields),
+            container=entry.container if entry else "amnezia-awg2",
+            description=server_info.location_prefix,
+            dns_servers=fields.get("DNS", ""),
+        )
 
     @staticmethod
     def _cascade_protocol() -> str:
