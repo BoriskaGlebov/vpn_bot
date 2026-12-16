@@ -1,0 +1,286 @@
+import asyncio
+from typing import Any
+
+import pyotp
+from loguru import logger
+
+from bot.app_error.api_error import APIClientConnectionError, APIClientHTTPError
+from bot.integrations.api_client import APIClient
+from bot.vpn.utils.awgr.exceptions import (
+    AwgrAuthError,
+    AwgrClientNotFoundError,
+    AwgrExitNotFoundError,
+    AwgrRequestError,
+)
+from bot.vpn.utils.awgr.schemas import AwgrExit
+
+
+class AwgRouterAdapter:
+    """Адаптер панели AWG-Router — каскадная выдача конфигов через РФ-вход.
+
+    Инкапсулирует HTTP-взаимодействие с API панели. В отличие от Remnawave,
+    постоянного токена у панели нет: `POST /api/login` отдаёт cookie-сессию
+    со сроком жизни 4 часа (`SESSION_TTL` в её `app/api/auth.py`). Cookie
+    хранит сам `httpx.AsyncClient` внутри `APIClient`, поэтому адаптеру
+    достаточно вовремя логиниться заново.
+
+    Повторный логин делается не по часам, а по факту: первый запрос,
+    получивший 401, авторизуется и повторяется один раз. Считать возраст
+    сессии самостоятельно было бы гаданием — панель могла перезапуститься и
+    обнулить сессии раньше срока.
+
+    Все адреса панели живут под её `PANEL_BASE_PATH` (`prefix`), включая сам
+    `/api/login`.
+
+    Attributes
+        api_client: HTTP-клиент панели (хранит cookie сессии).
+        prefix: Секретный префикс пути панели ("" либо "/<path>").
+
+    """
+
+    def __init__(
+        self,
+        api_client: APIClient,
+        password: str,
+        totp_secret: str = "",
+        prefix: str = "",
+    ) -> None:
+        """Инициализирует адаптер панели AWG-Router.
+
+        Args:
+            api_client: HTTP-клиент панели. Должен быть выделенным — его
+                cookie-jar хранит сессию панели.
+            password: Пароль панели.
+            totp_secret: base32-секрет TOTP панели. Пустой, если 2FA на
+                панели выключена.
+            prefix: Секретный префикс пути панели (`PANEL_BASE_PATH`).
+
+        """
+        self.api_client = api_client
+        self.prefix = prefix
+        self._password = password
+        self._totp = pyotp.TOTP(totp_secret) if totp_secret else None
+        self._login_lock = asyncio.Lock()
+        # Ссылка из `cascade_exit` (id, имя или интерфейс) -> id выхода.
+        self._exit_ids: dict[str, str] = {}
+        # Номер текущей сессии: растёт на каждый успешный логин. Нужен, чтобы
+        # параллельные запросы, получившие 401 от одной и той же протухшей
+        # сессии, логинились один раз, а не по разу каждый.
+        self._session_id = 0
+
+    def _url(self, path: str) -> str:
+        """Полный путь запроса с учётом секретного префикса панели."""
+        return f"{self.prefix}{path}"
+
+    def _code(self) -> str | None:
+        """Текущий код TOTP, либо `None`, если 2FA на панели не настроена."""
+        return self._totp.now() if self._totp else None
+
+    async def _login(self, seen_session: int) -> None:
+        """Авторизуется в панели, если этого ещё не сделал другой запрос.
+
+        Args:
+            seen_session: Номер сессии, с которым вызывающий запрос получил
+                401. Если к моменту захвата блокировки номер уже другой —
+                значит, сессию обновил кто-то другой, и повторный логин
+                только обнулил бы её снова.
+
+        Raises
+            AwgrAuthError: Панель отвергла пароль/код либо потребовала код,
+                а `totp_secret` не задан.
+            AwgrRequestError: Прочая ошибка HTTP или соединения.
+
+        """
+        async with self._login_lock:
+            if self._session_id != seen_session:
+                return
+
+            payload: dict[str, Any] = {"password": self._password}
+            code = self._code()
+            if code is not None:
+                payload["code"] = code
+
+            try:
+                data, _ = await self.api_client.post(
+                    self._url("/api/login"), json=payload
+                )
+            except APIClientHTTPError as exc:
+                raise AwgrAuthError(reason=exc.error.message) from exc
+            except APIClientConnectionError as exc:
+                raise AwgrRequestError(
+                    action="POST /api/login", reason=str(exc), status_code=502
+                ) from exc
+
+            if data.get("need_code"):
+                # Панель просит второй фактор, а секрета у нас нет: это не
+                # временный отказ, а незаполненная настройка — повторять
+                # запрос бессмысленно.
+                raise AwgrAuthError(
+                    reason="панель требует код TOTP, а awgr.totp_secret не задан"
+                )
+            if not data.get("ok"):
+                raise AwgrAuthError(reason=str(data))
+
+            self._session_id += 1
+            logger.debug("Сессия панели AWG-Router получена (#{})", self._session_id)
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        identifier: str | None = None,
+        **kwargs: Any,
+    ) -> tuple[dict[str, Any], int]:
+        """Выполняет запрос к панели, при необходимости переавторизуясь.
+
+        Args:
+            method: HTTP-метод ("GET"/"POST"/"PUT"/"DELETE").
+            path: Путь запроса без префикса панели (например, "/api/users").
+            identifier: Публичный ключ клиента, если запрос адресован
+                конкретному клиенту — попадёт в ошибку 404. Вытащить его из
+                `path` нельзя: у панели ключ стоит и последним сегментом
+                (`/api/limits/{pk}`), и в середине (`/api/users/{pk}/config`).
+
+        Returns
+            tuple[dict[str, Any], int]: Тело ответа и HTTP статус-код.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrClientNotFoundError: Клиент не найден (404).
+            AwgrRequestError: Прочая ошибка HTTP или соединения.
+
+        """
+        call = getattr(self.api_client, method.lower())
+        url = self._url(path)
+        action = f"{method} {path}"
+
+        for attempt in (1, 2):
+            seen_session = self._session_id
+            try:
+                return await call(url, **kwargs)
+            except APIClientHTTPError as exc:
+                if exc.status_code == 401 and attempt == 1:
+                    # Сессии нет либо она протухла — логинимся и повторяем.
+                    await self._login(seen_session)
+                    continue
+                raise self._map_http_error(exc, action, identifier) from exc
+            except APIClientConnectionError as exc:
+                raise AwgrRequestError(
+                    action=action, reason=str(exc), status_code=502
+                ) from exc
+
+        raise AwgrAuthError(reason="панель не приняла сессию после повторного входа")
+
+    async def fetch_state(self) -> dict[str, Any]:
+        """Возвращает состояние панели (`GET /api/state`).
+
+        Из него берутся выходы (`upstreams`) и клиенты — сверка настроенных
+        `cascade_exit` с реально существующими выходами и диагностика.
+        Отдельного «пинга» у панели нет, поэтому этот же запрос служит
+        проверкой того, что адрес, префикс и пароль заданы верно.
+
+        Returns
+            dict[str, Any]: Тело ответа панели как есть.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        state, _ = await self._request("GET", "/api/state")
+        return state
+
+    async def fetch_exits(self) -> list[AwgrExit]:
+        """Возвращает выходы панели (`upstreams` из состояния).
+
+        Returns
+            list[AwgrExit]: Выходы в том порядке, в котором их отдала панель.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        state = await self.fetch_state()
+        exits = [AwgrExit.model_validate(u) for u in state.get("upstreams") or []]
+        self._index_exits(exits)
+        return exits
+
+    def _index_exits(self, exits: list[AwgrExit]) -> None:
+        """Перестраивает кэш «ссылка из конфига -> id выхода»."""
+        self._exit_ids = {
+            alias.lower(): exit_.id
+            for exit_ in exits
+            for alias in (exit_.id, exit_.name, exit_.iface)
+            if alias
+        }
+
+    async def resolve_exit(self, ref: str) -> str:
+        """Превращает ссылку на выход из конфига в его идентификатор.
+
+        В `cascade_exit` допустимы три формы: внутренний id (`u1a2b3c`), имя
+        выхода из панели ("GERMANY") и имя его интерфейса ("awgr5"). Имя и
+        интерфейс — то, что администратор реально видит в панели: id она
+        намеренно не показывает. Соответствие кэшируется, при промахе
+        перечитывается — выход могли создать уже после старта бота.
+
+        Args:
+            ref: Значение `cascade_exit` ноды.
+
+        Returns
+            str: Идентификатор выхода (`u<hex>`) для `outbound = up:<id>`.
+
+        Raises
+            AwgrExitNotFoundError: Выхода с такой ссылкой на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        key = ref.strip().lower()
+        cached = self._exit_ids.get(key)
+        if cached is not None:
+            return cached
+
+        exits = await self.fetch_exits()
+        resolved = self._exit_ids.get(key)
+        if resolved is None:
+            raise AwgrExitNotFoundError(
+                ref=ref, available=[exit_.name or exit_.iface for exit_ in exits]
+            )
+
+        logger.debug("Выход панели '{}' -> {}", ref, resolved)
+        return resolved
+
+    @staticmethod
+    def _map_http_error(
+        exc: APIClientHTTPError, action: str, identifier: str | None
+    ) -> AwgrAuthError | AwgrClientNotFoundError | AwgrRequestError:
+        """Переводит ошибку HTTP панели в доменную ошибку бота.
+
+        Args:
+            exc: Исходная ошибка клиента.
+            action: Описание операции для сообщения ("PUT /api/limits/...").
+            identifier: Публичный ключ клиента, если запрос был адресован
+                конкретному клиенту.
+
+        Returns
+            AwgrAuthError | AwgrClientNotFoundError | AwgrRequestError:
+                Ошибка, которую следует поднять вызывающему коду.
+
+        """
+        if exc.status_code in (401, 403):
+            return AwgrAuthError(reason=exc.error.message)
+        if exc.status_code == 404 and identifier is not None:
+            return AwgrClientNotFoundError(public_key=identifier)
+        return AwgrRequestError(
+            action=action,
+            reason=exc.error.message,
+            status_code=exc.status_code,
+        )
+
+    def __repr__(self) -> str:
+        """Представление адаптера без секретов."""
+        return (
+            f"{self.__class__.__name__}(base_url={self.api_client.base_url!r}, "
+            f"prefix={self.prefix!r}, totp={'on' if self._totp else 'off'})"
+        )

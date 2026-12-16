@@ -350,6 +350,15 @@ class APIClient:
         response = await self._request("PATCH", url, **kwargs)
         return await self._parse_json(response), response.status_code
 
+    async def put(self, url: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
+        """PUT запрос.
+
+        Нужен панели AWG-Router: правка клиента, его выхода и срока идёт
+        только через `PUT` — `PATCH` она не принимает вовсе.
+        """
+        response = await self._request("PUT", url, **kwargs)
+        return await self._parse_json(response), response.status_code
+
     async def delete(self, url: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
         """DELETE запрос."""
         response = await self._request("DELETE", url, **kwargs)

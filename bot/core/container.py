@@ -32,6 +32,7 @@ from bot.users.adapter import UsersAPIAdapter
 from bot.users.services import UserService
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import VPNService
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 
 
@@ -43,7 +44,7 @@ class Container:
 
     Архитектура
         APIClient:
-            HTTP-клиент для backend API и панели Remnawave.
+            HTTP-клиент для backend API и панелей (Remnawave, AWG-Router).
 
         Adapters:
             Обёртки над APIClient, инкапсулирующие HTTP-запросы.
@@ -74,6 +75,12 @@ class Container:
             `settings_bot.remnawave.enabled=False`.
         _remnawave_client (APIClient | None): HTTP-клиент панели Remnawave
             (для shutdown). `None` синхронно с `remnawave`.
+
+        awgr (AwgRouterAdapter | None): адаптер панели AWG-Router (каскад).
+            `None`, если секция `[awgr]` отсутствует в конфиге либо
+            `settings_bot.awgr.enabled=False`.
+        _awgr_client (APIClient | None): HTTP-клиент панели AWG-Router
+            (для shutdown). `None` синхронно с `awgr`.
 
         user_service (UserService)
         admin_service (AdminService)
@@ -124,6 +131,8 @@ class Container:
     scheduler_adapter: SchedulerAPIAdapter
     remnawave: RemnawaveAdapter | None
     _remnawave_client: APIClient | None
+    awgr: AwgRouterAdapter | None
+    _awgr_client: APIClient | None
 
     user_service: UserService
     admin_service: AdminService
@@ -205,6 +214,26 @@ class Container:
             self._remnawave_client = None
             self.remnawave = None
 
+        # 4. AWG-ROUTER (каскад)
+        # Секция `[awgr]` опциональна, как и `[remnawave]`. Клиент панели
+        # выделенный, а не общий: в его cookie-jar живёт сессия панели.
+        awgr_settings = settings_bot.awgr
+        if awgr_settings is not None and awgr_settings.enabled:
+            self._awgr_client = APIClient(
+                base_url=awgr_settings.api_url,
+                port=awgr_settings.api_port,
+                scheme=awgr_settings.api_scheme,
+            )
+            self.awgr = AwgRouterAdapter(
+                api_client=self._awgr_client,
+                password=awgr_settings.password.get_secret_value(),
+                totp_secret=awgr_settings.totp_secret.get_secret_value(),
+                prefix=awgr_settings.prefix,
+            )
+        else:
+            self._awgr_client = None
+            self.awgr = None
+
         self.user_service = UserService(adapter=self.user_adapter)
         self.admin_service = AdminService(adapter=self.admin_adapter)
         self.expense_service = ExpenseService(adapter=self.expense_adapter)
@@ -263,3 +292,5 @@ class Container:
         await self.api_client.close()
         if self._remnawave_client is not None:
             await self._remnawave_client.close()
+        if self._awgr_client is not None:
+            await self._awgr_client.close()

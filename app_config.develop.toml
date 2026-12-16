@@ -86,6 +86,9 @@ flag = "🇩🇪"
 country = "Германия (Франкфурт)"
 enabled = true
 amnezia_enabled = true
+# Выход этой локации в панели AWG-Router (см. [awgr]): можно указать имя из
+# панели, имя её интерфейса (awgr5) или внутренний id (u1a2b3c).
+cascade_exit = "GERMANY"
 
 # ── 🇧🇬  SOF — Болгария (София) │ vps03 │ premium ──────────────────────────
 [vpn.nodes.sof]
@@ -100,6 +103,7 @@ country = "Болгария (София)"
 enabled = true
 amnezia_enabled = true
 premium = true
+cascade_exit = "SOFIA"
 
 # ── 🇷🇺  RU — Россия │ vps09 │ dev (бот) ────────────────────────────────
 [vpn.nodes.ru]
@@ -145,6 +149,26 @@ premium = "premium"
 founder = "founder"
 ultimate = "premium"
 admin = "admin"
+
+# === AWG-ROUTER (каскад) ===
+# Панель на РФ-входе: клиент подключается к vps09, а панель уводит его трафик
+# на выход (exit) нужной страны. Все четыре поля адреса читаются прямо из
+# строки браузера, которой вы открываете панель:
+#   https://panel.example.ru:8443/secret-path/
+#   ^^^^^  ^^^^^^^^^^^^^^^^^ ^^^^  ^^^^^^^^^^^
+#   scheme     api_url       port   base_path
+# base_path — это PANEL_BASE_PATH из окружения самой панели; под ним живут все
+# её адреса, включая /api/login. Пароль и TOTP-секрет — в .env (AWGR_*).
+# enabled=false, пока адрес и выходы не проставлены: с false бот просто
+# работает прямым путём, как раньше.
+[awgr]
+api_url = "vps09-awgpanel.boris-guard.pro"
+api_port = 2737
+api_scheme = "https"
+base_path = "1862f757f914"
+# Ключ ноды в [vpn.nodes], на которой стоит панель — РФ-вход.
+entry_node = "ru"
+enabled = true
 
 # === DB ===
 [db]

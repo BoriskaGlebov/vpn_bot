@@ -112,6 +112,7 @@ jobs:
           ACCESS_KEY: "test-access-key"
           SECRET_KEY: "test-secret-key"
           REMNAWAVE_TOKEN: "test-remnawave-token"
+          AWGR_PASSWORD: "test-awgr-password"
           MERCHANT_ID: "test-merchant-id"
           API_KEY: "test-api-key"
           SESSION_SECRET: "test-session-secret"
@@ -142,6 +143,7 @@ jobs:
           ACCESS_KEY: "test-access-key"
           SECRET_KEY: "test-secret-key"
           REMNAWAVE_TOKEN: "test-remnawave-token"
+          AWGR_PASSWORD: "test-awgr-password"
           MERCHANT_ID: "test-merchant-id"
           API_KEY: "test-api-key"
           SESSION_SECRET: "test-session-secret"
@@ -267,6 +269,12 @@ jobs:
           # Необязателен: при незаданном секрете подставляем {}, иначе пустая
           # строка ломает парсинг dict на старте.
           REMNAWAVE_EXTRA_HEADERS=${{ secrets.REMNAWAVE_EXTRA_HEADERS || '{}' }}
+
+          # == AWG-ROUTER ==
+
+          AWGR_PASSWORD=${{ secrets.AWGR_PASSWORD }}
+          # Необязателен: пустой — значит 2FA на панели выключена.
+          AWGR_TOTP_SECRET=${{ secrets.AWGR_TOTP_SECRET }}
 
 
           # == DATABASE ==
@@ -462,6 +470,12 @@ jobs:
           # Необязателен: при незаданном секрете подставляем {}, иначе пустая
           # строка ломает парсинг dict на старте.
           REMNAWAVE_EXTRA_HEADERS=${{ secrets.REMNAWAVE_EXTRA_HEADERS || '{}' }}
+
+          # == AWG-ROUTER ==
+
+          AWGR_PASSWORD=${{ secrets.AWGR_PASSWORD }}
+          # Необязателен: пустой — значит 2FA на панели выключена.
+          AWGR_TOTP_SECRET=${{ secrets.AWGR_TOTP_SECRET }}
 
 
           # == DATABASE ==

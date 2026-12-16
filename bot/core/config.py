@@ -170,6 +170,16 @@ class VPNNode(SettingsCommon):
             текста сообщений и колонки «Страна» в админке. Раньше жило картой
             в коде (`shared/vpn/locations.py`), из-за чего добавление ноды
             требовало правок в трёх местах (#441).
+        cascade_exit (str | None): Выход (exit) этой локации в панели
+            AWG-Router — имя из панели ("GERMANY"), имя её интерфейса
+            ("awgr5") либо внутренний id (`u<hex>`); адаптер приводит любую
+            из форм к id (`AwgRouterAdapter.resolve_exit`). Задан — конфиг
+            локации выдаётся
+            каскадом: клиент заводится на РФ-входе панели, а трафик уходит
+            в эту страну (`outbound = up:<cascade_exit>`). Не задан — прежняя
+            прямая выдача по SSH в контейнер самой ноды. Поле — переключатель
+            на время перехода, после перевода всех локаций уйдёт вместе с
+            прямым путём.
         premium (bool): Нода доступна только премиум-пользователям. Делит
             сконфигурированные ноды на стандартный и премиум наборы —
             добавление новой ноды в конфиг автоматически делает её доступной
@@ -189,6 +199,7 @@ class VPNNode(SettingsCommon):
     location_prefix: str = "FR"
     flag: str = "🏴‍☠️"
     country: str = ""
+    cascade_exit: str | None = None
     premium: bool = False
     proxy: ProxySettings | None = None
 
@@ -530,6 +541,73 @@ class RemnawaveSettings(SettingsCommon):
         return self
 
 
+class AwgrSettings(SettingsCommon):
+    """Настройки интеграции с панелью AWG-Router (каскад).
+
+    Панель стоит на РФ-входе и маршрутизирует трафик клиента на выход
+    нужной страны. В отличие от Remnawave, постоянного токена у неё нет:
+    авторизация — пароль (плюс код TOTP, если он включён на панели) в обмен
+    на cookie-сессию со сроком жизни 4 часа, поэтому адаптер переавторизуется
+    на лету.
+
+    Attributes
+        api_url (str): Хост панели.
+        api_port (int): Порт панели.
+        api_scheme (str): Схема запросов к панели ("http"/"https").
+        base_path (str): Секретный префикс пути панели — значение
+            `PANEL_BASE_PATH` в её собственном окружении. Пустой, если
+            префикс не задан. Под ним живут ВСЕ адреса панели, включая
+            `/api/login`.
+        password (SecretStr): Пароль панели. По умолчанию пуст — обязателен
+            только при `enabled=True`.
+        totp_secret (SecretStr): base32-секрет TOTP панели. Пуст, если
+            двухфакторная проверка на панели выключена; задан — адаптер
+            присылает код вместе с паролем, и 2FA можно не отключать ради
+            бота.
+        entry_node (str): Ключ ноды в `[vpn.nodes]`, на которой стоит панель
+            (РФ-вход). Нужен, чтобы знать её `protocol_version` для
+            `VPNConfig.protocol` и показывать локацию входа в сообщениях.
+        enabled (bool): Интеграция включена. При `False` (или отсутствии
+            секции `[awgr]` в конфиге — тогда `Settings.awgr` равен `None`)
+            бот стартует без каскада, кнопки локаций работают прямым путём.
+
+    """
+
+    api_url: str
+    api_port: int = 443
+    api_scheme: str = "https"
+    base_path: str = ""
+    password: SecretStr = SecretStr("")
+    totp_secret: SecretStr = SecretStr("")
+    entry_node: str = "ru"
+    enabled: bool = False
+
+    model_config = SettingsConfigDict(env_prefix="AWGR_")
+
+    @property
+    def prefix(self) -> str:
+        """Префикс пути панели без завершающего слеша ("" либо "/<path>")."""
+        path = self.base_path.strip("/")
+        return f"/{path}" if path else ""
+
+    @model_validator(mode="after")
+    def _validate_credentials(self) -> "AwgrSettings":
+        """Требует пароль при включённой интеграции.
+
+        Returns
+            AwgrSettings: Валидированный экземпляр.
+
+        Raises
+            ValueError: Если `enabled=True`, а `password` пуст — без него
+                адаптер не получит сессию, и каждая выдача конфига падала бы
+                ошибкой авторизации уже в рантайме.
+
+        """
+        if self.enabled and not self.password.get_secret_value():
+            raise ValueError("awgr.password не может быть пустым при awgr.enabled=true")
+        return self
+
+
 class Settings(SettingsCommon):
     """Агрегированная конфигурация приложения.
 
@@ -555,6 +633,10 @@ class Settings(SettingsCommon):
         remnawave (RemnawaveSettings | None): Настройки интеграции с панелью
             Remnawave. `None`, если секции `[remnawave]` нет в конфиге —
             бот стартует без Remnawave.
+
+        awgr (AwgrSettings | None): Настройки панели AWG-Router (каскад).
+            `None`, если секции `[awgr]` нет в конфиге — бот стартует без
+            каскада.
 
         pricing (PricingSettings): Настройки тарифов и цен.
 
@@ -587,6 +669,8 @@ class Settings(SettingsCommon):
     vpn: VPNRegistry = Field(default_factory=VPNRegistry)
 
     remnawave: RemnawaveSettings | None = None
+
+    awgr: AwgrSettings | None = None
 
     pricing: PricingSettings = Field(default_factory=PricingSettings)
 

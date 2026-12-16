@@ -8,6 +8,11 @@ from shared.enums.vpn_enum import VPNBackend
 # внутри бэкенда) при том, что по смыслу выбирал именно VPNBackend.
 BACKEND_LABELS: dict[VPNBackend, str] = {
     VPNBackend.AMNEZIA: "AmneziaVPN",
+    # Каскад намеренно подписан так же, как прямое подключение: для
+    # пользователя это та же кнопка той же локации, меняется только путь, по
+    # которому бот добывает конфиг. Разные подписи означали бы, что в меню
+    # на время перехода появились два почти одинаковых набора кнопок.
+    VPNBackend.AWGR: "AmneziaVPN",
     VPNBackend.REMNAWAVE: "🚀 VPN Pro",
 }
 
