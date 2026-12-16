@@ -42,7 +42,7 @@ async def test_handle_event_paid_confirms_via_subscription_service(
 ):
     """При успешной оплате подтверждение (и продление Remnawave-конфигов) должно
     идти через `subscription_service`, а не напрямую через `payment_service` —
-    иначе `SubscriptionService._apply_remnawave_after_payment` не вызывается и
+    иначе `SubscriptionService._apply_panels_after_payment` не вызывается и
     Remnawave-конфиги на панели остаются с истёкшим сроком.
     """
     tx = SimpleNamespace(id="tx-1", tg_id=123, amount=1000)

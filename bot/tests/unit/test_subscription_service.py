@@ -92,7 +92,7 @@ async def test_confirm_transaction_applies_remnawave_after_payment(
     moc_payment_adapter.confirm_transaction.assert_awaited_once_with(
         transaction_id="tx-1"
     )
-    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_panel_subscriptions.assert_awaited_once_with(
         user=user_out
     )
     mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
@@ -114,7 +114,7 @@ async def test_webhook_confirm_transaction_applies_remnawave_after_payment(
     moc_payment_adapter.webhook_confirm_transaction.assert_awaited_once_with(
         transaction_id="tx-2"
     )
-    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_panel_subscriptions.assert_awaited_once_with(
         user=user_out
     )
     mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
@@ -129,7 +129,7 @@ async def test_confirm_transaction_remnawave_error_does_not_break_payment_flow(
         transaction_res=Mock(), subscription_res=user_out, referral_res=Mock()
     )
     moc_payment_adapter.confirm_transaction.return_value = confirm_result
-    mock_vpn_service.extend_user_remnawave_subscription.side_effect = PanelError("boom")
+    mock_vpn_service.extend_user_panel_subscriptions.side_effect = PanelError("boom")
 
     result = await service.confirm_transaction(transaction_id="tx-1")
 
@@ -137,42 +137,40 @@ async def test_confirm_transaction_remnawave_error_does_not_break_payment_flow(
 
 
 @pytest.mark.asyncio
-async def test_apply_remnawave_after_payment_success(
-    service, mock_vpn_service, user_out
-):
+async def test_apply_panels_after_payment_success(service, mock_vpn_service, user_out):
     """Оба шага (extend + sync tier) отрабатывают успешно -> вызваны с тем же user, без ошибок."""
-    await service._apply_remnawave_after_payment(user=user_out)
+    await service._apply_panels_after_payment(user=user_out)
 
-    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_panel_subscriptions.assert_awaited_once_with(
         user=user_out
     )
     mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
 
 
 @pytest.mark.asyncio
-async def test_apply_remnawave_after_payment_extend_panel_error_does_not_raise(
+async def test_apply_panels_after_payment_extend_panel_error_does_not_raise(
     service, mock_vpn_service, user_out
 ):
     """Ошибка продления Remnawave-конфигов -> не пробрасывается (оплата не блокируется)."""
-    mock_vpn_service.extend_user_remnawave_subscription.side_effect = PanelError("boom")
+    mock_vpn_service.extend_user_panel_subscriptions.side_effect = PanelError("boom")
 
-    await service._apply_remnawave_after_payment(user=user_out)
+    await service._apply_panels_after_payment(user=user_out)
 
-    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_panel_subscriptions.assert_awaited_once_with(
         user=user_out
     )
 
 
 @pytest.mark.asyncio
-async def test_apply_remnawave_after_payment_sync_tier_panel_error_does_not_raise(
+async def test_apply_panels_after_payment_sync_tier_panel_error_does_not_raise(
     service, mock_vpn_service, user_out
 ):
     """Ошибка панели Remnawave при синхронизации тира -> не пробрасывается, только логируется."""
     mock_vpn_service.sync_remnawave_tier.side_effect = PanelError("boom")
 
-    await service._apply_remnawave_after_payment(user=user_out)
+    await service._apply_panels_after_payment(user=user_out)
 
-    mock_vpn_service.extend_user_remnawave_subscription.assert_awaited_once_with(
+    mock_vpn_service.extend_user_panel_subscriptions.assert_awaited_once_with(
         user=user_out
     )
     mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)

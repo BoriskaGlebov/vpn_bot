@@ -89,7 +89,7 @@ class SubscriptionService:
 
         После продления подписки в БД дополнительно приводит Remnawave-конфиги
         пользователя к оплаченному состоянию — срок и тир (см.
-        `_apply_remnawave_after_payment`). Иначе срок действия/уровень доступа
+        `_apply_panels_after_payment`). Иначе срок действия/уровень доступа
         в БД обновится, а реальный доступ на панели останется со старыми.
         Ошибка на панели не должна откатывать уже прошедшую оплату и
         обновление подписки в БД, поэтому она только логируется.
@@ -111,26 +111,28 @@ class SubscriptionService:
             tg_id=tg_id, months=months, premium=premium
         )
 
-        await self._apply_remnawave_after_payment(user=res)
+        await self._apply_panels_after_payment(user=res)
 
         return res
 
-    async def _apply_remnawave_after_payment(self, user: SUserOut) -> None:
-        """Продлевает `expireAt` и синхронизирует squad'ы тарифа после оплаты.
+    async def _apply_panels_after_payment(self, user: SUserOut) -> None:
+        """Продлевает сроки на панелях и синхронизирует squad'ы после оплаты.
 
-        Ошибка панели только логируется (не откатывает прошедшую оплату) —
-        срок и тир пересчитываются при следующем продлении.
+        Касается обеих панелей: Remnawave (`expireAt` + squad'ы тарифа) и
+        каскада AWG-Router (срок клиента). Ошибка панели только логируется
+        (не откатывает прошедшую оплату) — срок и тир пересчитываются при
+        следующем продлении.
 
         Args:
             user: Пользователь с уже применённой подпиской.
 
         """
         try:
-            await self.vpn_service.extend_user_remnawave_subscription(user=user)
+            await self.vpn_service.extend_user_panel_subscriptions(user=user)
             await self.vpn_service.sync_remnawave_tier(user=user)
         except PanelError as exc:
             logger.error(
-                "Не удалось применить оплату к Remnawave tg_id={}: {}",
+                "Не удалось применить оплату к панелям tg_id={}: {}",
                 user.telegram_id,
                 exc,
             )
@@ -351,7 +353,7 @@ class SubscriptionService:
         После подтверждения подписка пользователя продлевается в БД `api/`
         (см. `SConfirmPaymentResponse.subscription_res`) — следом продлевается
         срок и синхронизируются squad'ы его Remnawave-конфигов (см.
-        `_apply_remnawave_after_payment`).
+        `_apply_panels_after_payment`).
 
         Args:
             transaction_id: UUID транзакции.
@@ -363,7 +365,7 @@ class SubscriptionService:
         tx_res = await self.payment_service.confirm_transaction(
             transaction_id=transaction_id
         )
-        await self._apply_remnawave_after_payment(user=tx_res.subscription_res)
+        await self._apply_panels_after_payment(user=tx_res.subscription_res)
         return tx_res
 
     async def webhook_confirm_transaction(
@@ -387,5 +389,5 @@ class SubscriptionService:
         tx_res = await self.payment_service.webhook_confirm_transaction(
             transaction_id=transaction_id
         )
-        await self._apply_remnawave_after_payment(user=tx_res.subscription_res)
+        await self._apply_panels_after_payment(user=tx_res.subscription_res)
         return tx_res

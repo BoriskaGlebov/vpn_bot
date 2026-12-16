@@ -284,6 +284,7 @@ class Container:
             adapter=self.scheduler_adapter,
             vpn_adapter=self.vpn_adapter,
             remnawave=self.remnawave,
+            awgr=self.awgr,
         )
 
     async def init(self) -> None:

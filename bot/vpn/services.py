@@ -751,11 +751,7 @@ class VPNService:
                 деградировать до "пропустить этот конфиг".
 
         """
-        if cfg.backend == VPNBackend.REMNAWAVE:
-            return self.remnawave
-        if cfg.backend == VPNBackend.AWGR:
-            return self.awgr
-        return None
+        return self._panel_for(cfg.backend)
 
     async def sync_remnawave_tier(self, user: SUserOut) -> None:
         """Синхронизирует squad'ы Remnawave-конфигов пользователя с его тарифом.
@@ -973,30 +969,46 @@ class VPNService:
             raise VPNConfigDeletionFailedError(file_name=config.file_name)
         return deleted
 
-    async def extend_user_remnawave_subscription(self, user: SUserOut) -> list[str]:
-        """Продлевает срок действия Remnawave-конфигов пользователя после оплаты.
+    def _panel_for(self, backend: str | None) -> PanelAdapter | None:
+        """Адаптер панели по значению `VPNConfig.backend`.
 
-        Продление на единственной панели:
-        `expireAt` выданных ранее remnawave-пользователей не продлевается
-        вместе с подпиской в БД сам по себе. Бессрочной подписке (`end=None`)
-        срок снимается целиком (`set_unlimited_config`), иначе проставляется
-        абсолютный момент `end`. no-op при выключенной интеграции, отсутствии
-        активной подписки или remnawave-конфигов — это не ошибка.
+        Args:
+            backend: Значение `VPNBackend` из записи конфига.
+
+        Returns
+            PanelAdapter | None: Адаптер либо `None`, если бэкенд не
+                панельный или его интеграция выключена.
+
+        """
+        if backend == VPNBackend.REMNAWAVE:
+            return self.remnawave
+        if backend == VPNBackend.AWGR:
+            return self.awgr
+        return None
+
+    async def extend_user_panel_subscriptions(self, user: SUserOut) -> list[str]:
+        """Продлевает срок панельных конфигов пользователя после оплаты.
+
+        Сроки на панелях не продлеваются вместе с подпиской в БД сами по
+        себе: у Remnawave это `expireAt` пользователя, у каскада AWG-Router —
+        срок клиента (`PUT /api/limits`, по нему панель сама его отключает).
+        Бессрочной подписке (`end=None`) срок снимается целиком
+        (`set_unlimited_config`), иначе проставляется абсолютный момент `end`.
+        no-op при выключенных интеграциях, отсутствии активной подписки или
+        панельных конфигов — это не ошибка.
 
         Args:
             user: Пользователь с уже применённой (продлённой) подпиской —
-                `current_subscription.end_date` задаёт новый `expireAt`.
+                `current_subscription.end_date` задаёт новый срок.
 
         Returns
-            list[str]: `config_id`, которые реально были найдены и обновлены.
+            list[str]: `config_id`, которые реально были найдены и обновлены
+                (по всем панелям сразу).
 
         Raises
-            PanelError: При ошибке работы с панелью Remnawave.
+            PanelError: При ошибке работы с панелью.
 
         """
-        if self.remnawave is None:
-            return []
-
         sub = user.current_subscription
         if sub is None or not sub.is_active:
             return []
@@ -1007,24 +1019,28 @@ class VPNService:
         if end is not None and end <= now:
             return []
 
-        config_ids = [
-            config_id
-            for cfg in user.vpn_configs
-            if cfg.backend == VPNBackend.REMNAWAVE and cfg.config_ids
-            for config_id in cfg.config_ids
-        ]
-        if not config_ids:
-            return []
+        by_backend: dict[str, list[str]] = {}
+        for cfg in user.vpn_configs:
+            if self._panel_for(cfg.backend) is None or not cfg.config_ids:
+                continue
+            by_backend.setdefault(str(cfg.backend), []).extend(cfg.config_ids)
 
-        # Без remnawave_lock: он сериализовал продления РАЗНЫХ пользователей
-        # между собой, хотя общего ресурса у них нет — каждый PATCH трогает
-        # своего пользователя панели и идемпотентен. Продление идёт из
-        # обработчика платёжного вебхука, и очередь из чужих оплат там
-        # только копила задержку (#431). Параллелизм внутри одного
-        # пользователя ограничен в адаптере.
-        if end is None:
-            return await self.remnawave.set_unlimited_config(config_ids)
-        return await self.remnawave.extend_config(config_ids, end)
+        # Без блокировок: они сериализовали продления РАЗНЫХ пользователей
+        # между собой, хотя общего ресурса у них нет — каждый запрос трогает
+        # своего клиента панели и идемпотентен. Продление идёт из обработчика
+        # платёжного вебхука, и очередь из чужих оплат там только копила
+        # задержку (#431). Параллелизм внутри одного пользователя ограничен
+        # в адаптере.
+        updated: list[str] = []
+        for backend, config_ids in by_backend.items():
+            adapter = self._panel_for(backend)
+            if adapter is None:  # pragma: no cover — отфильтровано выше
+                continue
+            if end is None:
+                updated += await adapter.set_unlimited_config(config_ids)
+            else:
+                updated += await adapter.extend_config(config_ids, end)
+        return updated
 
     async def delete_user_config(self, tg_id: int, config: SVPNConfigOut) -> bool:
         """Удаляет конфиг пользователя из внешнего сервиса и из БД.
