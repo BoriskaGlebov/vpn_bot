@@ -140,7 +140,8 @@ vpn_bot/
 git clone git@github.com:BoriskaGlebov/vpn_bot.git
 cd vpn_bot
 
-# Зависимости
+# Зависимости (pyproject.toml в режиме package-mode = false — корневой проект
+# не ставится, флаг --no-root не нужен)
 poetry install --with dev        # с dev-инструментами (тесты, линтеры)
 # poetry install --without dev   # только рантайм, для прод-образа
 

@@ -1,9 +1,11 @@
 [tool.poetry]
-name = "vpn-bot"
-version = "0.1.0"
-description = ""
-authors = ["BoriskaGlebov <boristheblade.glebov@yandex.ru>"]
-readme = "README.md"
+# Репозиторий — не пакет: три сервиса запускаются как скрипты, каталога
+# `vpn_bot/` нет. Без package-mode Poetry 2.x пытается собрать корневой проект
+# и падает ("No file/folder found for package vpn-bot") у всех, кто зовёт
+# `poetry install` без `--no-root`. Остальная метадата (name/version/authors)
+# при package-mode = false не нужна и только ругалась как устаревшая в
+# `poetry check` — её место в [project] по PEP 621, а описывать нечего.
+package-mode = false
 
 
 [tool.poetry.dependencies]

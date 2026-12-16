@@ -46,7 +46,7 @@ runs:
     # poetry.lock. Версия Poetry в ключ не входит: на содержимое .venv влияет
     # только lock-файл, а значение `latest` всё равно менялось бы незаметно.
     - name: Restore .venv cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: .venv
         key: venv-${{ runner.os }}-py${{ inputs.python-version }}-${{ inputs.groups }}-${{ hashFiles('poetry.lock') }}
