@@ -224,6 +224,8 @@ class Container:
                 base_url=awgr_settings.api_url,
                 port=awgr_settings.api_port,
                 scheme=awgr_settings.api_scheme,
+                timeout=awgr_settings.timeout,
+                connect_timeout=awgr_settings.connect_timeout,
             )
             self.awgr = AwgRouterAdapter(
                 api_client=self._awgr_client,

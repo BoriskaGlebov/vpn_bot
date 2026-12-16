@@ -256,9 +256,14 @@ class APIClient:
 
                 return response
 
-            except httpx.ConnectError as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 # Соединение не установилось — запрос гарантированно не ушёл,
-                # повтор безопасен для любого метода.
+                # повтор безопасен для любого метода. `ConnectTimeout` именно
+                # здесь, а не в ветке таймаутов ниже: по классам httpx это
+                # `TimeoutException`, но означает он «не дозвонились», а не
+                # «не дождались ответа». Без этой ветки он попадал в общий
+                # `RequestError` и поднимался БЕЗ единого повтора — секундная
+                # сетевая икота на пути к внешней панели роняла запрос.
                 last_exc = exc
                 logger.warning(
                     "Connection error: {} {} (попытка {}/{}): {}",

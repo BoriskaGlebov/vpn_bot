@@ -567,6 +567,14 @@ class AwgrSettings(SettingsCommon):
         entry_node (str): Ключ ноды в `[vpn.nodes]`, на которой стоит панель
             (РФ-вход). Нужен, чтобы знать её `protocol_version` для
             `VPNConfig.protocol` и показывать локацию входа в сообщениях.
+        timeout (float): Таймаут чтения/записи запроса к панели. Заметно
+            больше дефолта `APIClient` (5 с): на создании и удалении клиента
+            панель переписывает конфиг сервера и синхронизирует интерфейс,
+            а на чтение состояния собирает статистику по всем клиентам.
+        connect_timeout (float): Таймаут установки соединения. Дефолтные 2 с
+            рассчитаны на `api/` в той же docker-сети; до панели запрос идёт
+            через интернет с TLS-рукопожатием, и 2 с там upstream-икота
+            превращает в отказ.
         enabled (bool): Интеграция включена. При `False` (или отсутствии
             секции `[awgr]` в конфиге — тогда `Settings.awgr` равен `None`)
             бот стартует без каскада, кнопки локаций работают прямым путём.
@@ -580,6 +588,8 @@ class AwgrSettings(SettingsCommon):
     password: SecretStr = SecretStr("")
     totp_secret: SecretStr = SecretStr("")
     entry_node: str = "ru"
+    timeout: float = 20.0
+    connect_timeout: float = 5.0
     enabled: bool = False
 
     model_config = SettingsConfigDict(env_prefix="AWGR_")

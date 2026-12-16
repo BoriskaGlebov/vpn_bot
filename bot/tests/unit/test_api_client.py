@@ -81,6 +81,31 @@ async def test_post_retries_on_connect_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_post_retries_on_connect_timeout() -> None:
+    """ConnectTimeout — тоже «не дозвонились»: запрос не ушёл, повтор безопасен.
+
+    По классам httpx это `TimeoutException`, а не `ConnectError`, поэтому
+    раньше он проваливался в общую ветку `RequestError` и поднимался без
+    единого повтора — секундная сетевая икота роняла запрос к внешней панели.
+    """
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectTimeout("too slow", request=request)
+
+    client = _make_client(handler, max_retries=3)
+    try:
+        with pytest.raises(APIClientConnectionError):
+            await client.post("/transactions", json={})
+    finally:
+        await client.close()
+
+    assert calls == 3
+
+
+@pytest.mark.asyncio
 async def test_get_retries_on_5xx() -> None:
     """GET — идемпотентный метод, 502 можно безопасно повторить."""
     calls = 0
