@@ -59,6 +59,7 @@ INVALID_FOR_USER = [
     MainMenuText.PREMIUM.value,
     MainMenuText.BACK.value,
     MainMenuText.VPN_PRO.value,
+    MainMenuText.RU_AUTO.value,
 ]
 INVALID_FOR_USER.extend(location_buttons_text)
 INVALID_FOR_ADMIN = [

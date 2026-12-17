@@ -12,11 +12,13 @@ async def test_all_refs_resolved(mocker):
     adapter = mocker.AsyncMock()
     adapter.resolve_exit.side_effect = ["u1", "u2"]
 
-    checks = await check_cascade_exits(adapter, {"de": "GERMANY", "sof": "SOFIA"})
+    checks = await check_cascade_exits(
+        adapter, {"нода de": "GERMANY", "тариф premium → SOFIA": "SOFIA"}
+    )
 
-    assert [(c.node, c.exit_id, c.ok) for c in checks] == [
-        ("de", "u1", True),
-        ("sof", "u2", True),
+    assert [(c.source, c.exit_id, c.ok) for c in checks] == [
+        ("нода de", "u1", True),
+        ("тариф premium → SOFIA", "u2", True),
     ]
 
 

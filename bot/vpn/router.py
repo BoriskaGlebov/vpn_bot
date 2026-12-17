@@ -97,6 +97,12 @@ class VPNRouter(BaseRouter):
                 F.text == MainMenuText.VPN_PRO,
             )
 
+        if settings_bot.awgr is not None and settings_bot.awgr.ru_auto_enabled:
+            self.router.message.register(
+                self.get_config_ru_auto,
+                F.text == MainMenuText.RU_AUTO,
+            )
+
         for location in settings_bot.vpn.standard_nodes():
             node = settings_bot.vpn.get(location)
             if node.amnezia_available:
@@ -291,6 +297,41 @@ class VPNRouter(BaseRouter):
             generate=generate,
             redis_key=redis_key,
             start_text=m_vpn.amnezia_wg,
+        )
+
+    @BaseRouter.log_method
+    @BaseRouter.require_user
+    async def get_config_ru_auto(
+        self,
+        message: Message,
+        user: TgUser,
+        state: FSMContext,
+    ) -> None:
+        """Выдаёт каскадный конфиг «RU авто» — страну выбирает панель.
+
+        От кнопок локаций отличается только тем, что выход не фиксируется:
+        клиенту прописывается группа выходов его тарифа, и дальше трафик
+        распределяет балансировщик панели. Файлы и сообщения те же три.
+
+        Args:
+            message: Входящее сообщение.
+            user: Telegram-пользователь.
+            state: FSM-контекст.
+
+        Returns
+            None
+
+        """
+        redis_key = f"vpn:config:{user.id}:awgr:ru_auto"
+        if not await self._check_acquired(redis_key, message):
+            return
+
+        await self._handle_vpn_config(
+            message=message,
+            state=state,
+            generate=partial(self.vpn_service.generate_ru_auto_config, tg_user=user),
+            redis_key=redis_key,
+            start_text=m_vpn.ru_auto,
         )
 
     @BaseRouter.log_method

@@ -26,9 +26,26 @@ PANEL_NOT_FOUND = "err.not_found"
 # Ключ сообщения панели о неверном/уже использованном коде TOTP.
 PANEL_WRONG_CODE = "err.wrong_code"
 
-# «Как у всех» — клиент идёт по общим правилам и балансировщику панели
-# (значение `outbound` для кнопки RU auto).
+# «Как у всех» — клиент идёт по общим правилам и балансировщику панели.
 OUTBOUND_INHERIT = "inherit"
+
+# Клиент идёт по своим правилам (`rules_mode`) — так задаётся группа
+# балансировки «RU авто» для его тарифа.
+RULES_CUSTOM = "custom"
+
+# Сколько адресов в списке «весь интернет» (0.0.0.0/0). Правилу панели список
+# обязателен (`err.rule_no_lists`), а «весь трафик клиента» выражается именно
+# списком со всеми адресами IPv4 — по их числу он и опознаётся среди списков
+# панели: имя администратор может поменять, а содержимое — нет.
+ALL_TRAFFIC_ADDRESSES = 2**32
+
+# Имя, под которым список «весь интернет» создаётся, если его ещё нет.
+ALL_TRAFFIC_LIST_NAME = "RU авто — весь трафик"
+
+# Куда идёт трафик правила, когда не работает ни один выход его группы.
+# "block" — отказ: пропустить его мимо выходов значило бы незаметно выдать
+# пользователю российский IP самого входа вместо оплаченной страны.
+BALANCE_FALLBACK = "block"
 
 
 class AwgRouterAdapter:
@@ -79,6 +96,10 @@ class AwgRouterAdapter:
         self._login_lock = asyncio.Lock()
         # Ссылка из `cascade_exit` (id, имя или интерфейс) -> id выхода.
         self._exit_ids: dict[str, str] = {}
+        # id списка «весь интернет» — кэш между выдачами (см.
+        # `ensure_all_traffic_list`: панель удаляет список, как только на него
+        # не ссылается ни одно правило, поэтому кэш приходится перепроверять).
+        self._all_traffic_list: str = ""
         # Номер текущей сессии: растёт на каждый успешный логин. Нужен, чтобы
         # параллельные запросы, получившие 401 от одной и той же протухшей
         # сессии, логинились один раз, а не по разу каждый.
@@ -299,28 +320,83 @@ class AwgRouterAdapter:
         logger.debug("Выход панели '{}' -> {}", ref, resolved)
         return resolved
 
+    async def ensure_all_traffic_list(self) -> str:
+        """Возвращает id списка «весь интернет» на панели, создавая при нужде.
+
+        Правилу клиента список обязателен (`err.rule_no_lists` в её
+        `app/checks.py`), а «весь трафик» выражается ручным списком
+        `0.0.0.0/0`. Одного списка хватает на всех: правила клиентов ссылаются
+        на один и тот же id.
+
+        Создать его один раз руками нельзя: панель удаляет список, на который
+        перестало ссылаться хоть одно правило (`drop_unused_lists`), — удаление
+        последнего клиента «RU авто» уносит список с собой. Поэтому наличие
+        проверяется перед каждой выдачей, а найденный id кэшируется.
+
+        Опознаётся список по числу адресов, а не по имени: имя администратор
+        может поменять, а «весь IPv4» — это всегда `2**32` адресов.
+
+        Returns
+            str: Идентификатор списка для поля `lists` правила.
+
+        Raises
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения, либо панель не
+                вернула id созданного списка.
+
+        """
+        state = await self.fetch_state()
+        for entry in state.get("lists") or []:
+            if entry.get("addresses") == ALL_TRAFFIC_ADDRESSES:
+                self._all_traffic_list = str(entry["id"])
+                return self._all_traffic_list
+
+        created, _ = await self._request(
+            "POST",
+            "/api/lists",
+            json={
+                "kind": "manual",
+                "source": "0.0.0.0/0",
+                "name": ALL_TRAFFIC_LIST_NAME,
+            },
+        )
+        list_id = str(created.get("id") or "")
+        if not list_id:
+            raise AwgrRequestError(
+                action="POST /api/lists",
+                reason=f"панель не вернула id списка: {created}",
+            )
+
+        logger.info("Создан список «весь интернет» на панели: {}", list_id)
+        self._all_traffic_list = list_id
+        return list_id
+
     # ------------------------------------------------------------- клиенты
     async def add_new_config(
         self,
         *,
         name: str,
         exit_id: str | None = None,
+        balance: list[str] | None = None,
         expires_at: datetime | None = None,
         note: str = "",
         host: str = "",
     ) -> str:
         """Заводит клиента на панели и сразу настраивает его маршрут и срок.
 
-        Три запроса подряд: создание клиента, назначение выхода и проставление
-        срока. Если второй или третий не прошёл, клиент удаляется — иначе на
-        панели остался бы «ничей» клиент с доступом «как у всех» и без срока,
-        то есть бессрочный доступ в обход тарифа.
+        Три запроса подряд: создание клиента, назначение маршрута и
+        проставление срока. Если второй или третий не прошёл, клиент
+        удаляется — иначе на панели остался бы «ничей» клиент с доступом
+        «как у всех» и без срока, то есть бессрочный доступ в обход тарифа.
 
         Args:
             name: Имя клиента на панели (видно администратору в её списке).
                 Длиннее 60 символов панель обрезает сама.
-            exit_id: Идентификатор выхода. `None` — «как у всех» (RU auto):
-                маршрут выбирают общие правила и балансировщик панели.
+            exit_id: Идентификатор выхода — фиксированная страна (кнопка
+                локации). `None` — «как у всех».
+            balance: Группа выходов «RU авто»: панель сама распределяет
+                клиента между ними и уводит с выхода, который упал. Задана —
+                `exit_id` игнорируется.
             expires_at: Момент окончания доступа. `None` — без срока.
             note: Заметка к клиенту на панели (до 120 символов).
             host: Адрес сервера в конфиге этого клиента (домен РФ-входа).
@@ -348,7 +424,10 @@ class AwgRouterAdapter:
             )
 
         try:
-            await self.set_outbound(public_key, exit_id=exit_id, note=note)
+            if balance:
+                await self.set_balance_group(public_key, balance, note=note)
+            else:
+                await self.set_outbound(public_key, exit_id=exit_id, note=note)
             await self.set_expires(public_key, expires_at)
         except AwgrError:
             logger.error(
@@ -392,15 +471,52 @@ class AwgRouterAdapter:
         )
         return AwgrClientConfig.model_validate(data)
 
-    async def set_outbound(
-        self, public_key: str, exit_id: str | None, note: str = ""
+    async def _put_policy(
+        self,
+        public_key: str,
+        *,
+        outbound: str,
+        rules: list[dict[str, Any]],
+        note: str,
     ) -> None:
-        """Задаёт, куда панель уводит трафик этого клиента.
+        """Записывает политику маршрутизации клиента целиком.
 
         Тело запроса всегда полное. Панель собирает политику клиента из
         присланного тела, подставляя «как у всех» вместо пропущенных полей
         (`client_policy` в её `app/checks.py`), поэтому частичный `PUT` не
         дополняет настройки, а молча сбрасывает заметку и личные правила.
+
+        Args:
+            public_key: Публичный ключ клиента.
+            outbound: Выход клиента (`up:<id>` либо `inherit`).
+            rules: Личные правила клиента; пустой список — общие правила.
+            note: Заметка к клиенту на панели.
+
+        Raises
+            AwgrClientNotFoundError: Клиента на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Ошибка HTTP или соединения.
+
+        """
+        await self._request(
+            "PUT",
+            f"/api/clients/{public_key}",
+            identifier=public_key,
+            json={
+                "outbound": outbound,
+                "rules_mode": RULES_CUSTOM if rules else OUTBOUND_INHERIT,
+                "rules": rules,
+                "note": note,
+            },
+        )
+
+    async def set_outbound(
+        self, public_key: str, exit_id: str | None, note: str = ""
+    ) -> None:
+        """Уводит весь трафик клиента на один фиксированный выход.
+
+        Так работают кнопки локаций: страна у конфига одна и выбрана
+        пользователем.
 
         Args:
             public_key: Публичный ключ клиента.
@@ -413,19 +529,70 @@ class AwgRouterAdapter:
             AwgrRequestError: Ошибка HTTP или соединения.
 
         """
-        outbound = f"up:{exit_id}" if exit_id else OUTBOUND_INHERIT
-        await self._request(
-            "PUT",
-            f"/api/clients/{public_key}",
-            identifier=public_key,
-            json={
-                "outbound": outbound,
-                # Личные правила клиента — задел под деление RU auto по тарифу
-                # (#459); пока маршрут задаётся одним `outbound`.
-                "rules_mode": OUTBOUND_INHERIT,
-                "rules": [],
-                "note": note,
-            },
+        await self._put_policy(
+            public_key,
+            outbound=f"up:{exit_id}" if exit_id else OUTBOUND_INHERIT,
+            rules=[],
+            note=note,
+        )
+
+    async def set_balance_group(
+        self, public_key: str, exit_ids: list[str], note: str = ""
+    ) -> None:
+        """Распределяет трафик клиента между выходами его тарифа («RU авто»).
+
+        Клиенту пишется одно личное правило «весь интернет → группа выходов».
+        Дальше страну выбирает балансировщик самой панели: он смотрит на
+        реальную загрузку выходов, держит уже открытые соединения на прежнем
+        выходе (`ct mark`) и уводит клиента с выхода, который упал, выключен
+        или исчерпал квоту.
+
+        Маршрутизировать по подсети клиента панель не умеет в принципе —
+        условия «от кого» в её правилах нет, только «куда» и «через что»,
+        поэтому деление тарифов по подсетям невозможно, а личное правило
+        клиента — штатный способ.
+
+        Этой же ручкой группа переписывается при смене тарифа.
+
+        Args:
+            public_key: Публичный ключ клиента.
+            exit_ids: Идентификаторы выходов группы. Пустой список —
+                `AwgrRequestError`: правило без выходов панель не примет, а
+                молча оставить клиента «как у всех» значило бы дать доступ
+                мимо тарифа.
+            note: Заметка к клиенту на панели.
+
+        Raises
+            AwgrClientNotFoundError: Клиента на панели нет.
+            AwgrAuthError: Панель не приняла учётные данные.
+            AwgrRequestError: Группа пуста либо ошибка HTTP или соединения.
+
+        """
+        if not exit_ids:
+            raise AwgrRequestError(
+                action=f"PUT /api/clients/{public_key}",
+                reason="пустая группа выходов для балансировки",
+            )
+
+        list_id = await self.ensure_all_traffic_list()
+        await self._put_policy(
+            public_key,
+            # Сам выход клиента остаётся «как у всех»: весь его трафик
+            # разбирает правило, а `outbound` сработал бы только для того,
+            # что мимо правил не проходит.
+            outbound=OUTBOUND_INHERIT,
+            rules=[
+                {
+                    "lists": [list_id],
+                    # Панели до 1.24.0 группы не знают и ведут правило первым
+                    # выходом — она же сама его сюда и подставляет.
+                    "outbound": f"up:{exit_ids[0]}",
+                    "balance": exit_ids,
+                    "balance_fb": BALANCE_FALLBACK,
+                    "comment": note,
+                }
+            ],
+            note=note,
         )
 
     async def set_expires(

@@ -285,7 +285,7 @@ async def test_add_new_config_creates_routes_and_dates_client(mocker):
 
 @pytest.mark.asyncio
 async def test_add_new_config_without_exit_goes_inherit(mocker):
-    """RU auto: без выхода клиент идёт «как у всех» — по общим правилам панели."""
+    """Без выхода и без группы клиент идёт «как у всех» — по общим правилам."""
     adapter, api_client = _adapter(mocker)
     api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
     api_client.put.return_value = ({"ok": True}, 200)
@@ -293,6 +293,105 @@ async def test_add_new_config_without_exit_goes_inherit(mocker):
     await adapter.add_new_config(name="tg123-ru", exit_id=None)
 
     assert api_client.put.await_args_list[0][1]["json"]["outbound"] == "inherit"
+
+
+# --- RU авто: группа выходов тарифа -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_all_traffic_list_found_by_address_count(mocker):
+    """Список «весь интернет» опознаётся по числу адресов, а не по имени."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        {
+            "lists": [
+                {"id": "l_ru", "addresses": 1024},
+                {"id": "l_all", "addresses": 2**32, "name": "как угодно"},
+            ]
+        },
+        200,
+    )
+
+    assert await adapter.ensure_all_traffic_list() == "l_all"
+    api_client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_all_traffic_list_created_when_missing(mocker):
+    """Панель удаляет список без правил — при выдаче он создаётся заново."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = ({"lists": []}, 200)
+    api_client.post.return_value = ({"id": "l_new"}, 200)
+
+    assert await adapter.ensure_all_traffic_list() == "l_new"
+    api_client.post.assert_awaited_once_with(
+        "/secret/api/lists",
+        json={
+            "kind": "manual",
+            "source": "0.0.0.0/0",
+            "name": "RU авто — весь трафик",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_set_balance_group_writes_client_rule(mocker):
+    """Группа тарифа пишется личным правилом клиента «весь интернет → выходы»."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        {"lists": [{"id": "l_all", "addresses": 2**32}]},
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1", "u2"], note="tg_id=123")
+
+    url, body = api_client.put.await_args
+    assert url[0] == "/secret/api/clients/PUBKEY"
+    assert body["json"] == {
+        # Весь трафик разбирает правило, поэтому сам выход — «как у всех».
+        "outbound": "inherit",
+        "rules_mode": "custom",
+        "rules": [
+            {
+                "lists": ["l_all"],
+                "outbound": "up:u1",
+                "balance": ["u1", "u2"],
+                "balance_fb": "block",
+                "comment": "tg_id=123",
+            }
+        ],
+        "note": "tg_id=123",
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_balance_group_rejects_empty_group(mocker):
+    """Пустая группа — отказ: иначе клиент молча остался бы «как у всех»."""
+    adapter, api_client = _adapter(mocker)
+
+    with pytest.raises(AwgrRequestError):
+        await adapter.set_balance_group("PUBKEY", [])
+
+    api_client.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_add_new_config_with_balance_applies_group(mocker):
+    """Выдача «RU авто»: вместо фиксированного выхода — правило с группой."""
+    adapter, api_client = _adapter(mocker)
+    api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.get.return_value = (
+        {"lists": [{"id": "l_all", "addresses": 2**32}]},
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.add_new_config(name="tg123-ru-auto", balance=["u1", "u2"])
+
+    policy = api_client.put.await_args_list[0][1]["json"]
+    assert policy["rules_mode"] == "custom"
+    assert policy["rules"][0]["balance"] == ["u1", "u2"]
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ from bot.app_error.base_error import (
     VPNLimitError,
 )
 from bot.app_error.schema import ErrorDetail
-from bot.core.config import settings_bot
+from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, settings_bot
 from bot.users.schemas import SVPNConfigOut
 from bot.vpn.schemas import (
     SVPNCheckLimitResponse,
@@ -21,8 +21,10 @@ from bot.vpn.schemas import (
 from bot.vpn.services import VPNService
 from bot.vpn.utils.amnezia_exceptions import AmneziaSSHError
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exceptions import AwgrClientNotFoundError
 from bot.vpn.utils.awgr.schemas import AwgrClientConfig
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
+from shared.vpn.locations import RU_AUTO_NODE
 
 pytestmark = pytest.mark.vpn
 
@@ -1569,6 +1571,129 @@ async def test_generate_cascade_config_without_integration_raises(mocker, user_o
             server_info=_cascade_node(),
             node_name="de",
         )
+
+
+# --- RU авто: группа выходов по тарифу --------------------------------------
+
+
+def _awgr_settings() -> AwgrSettings:
+    """Настройки панели с группами выходов по тарифам (как в develop-конфиге)."""
+    return AwgrSettings(
+        api_url="panel.example",
+        enabled=True,
+        password="pw",
+        client_host="ru.example",
+        tier_exits={"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]},
+        tier_map={t: "standard" for t in SUBSCRIPTION_TIERS} | {"premium": "premium"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_ru_auto_config_uses_tier_group(mocker, user_out, tmp_path):
+    """Выдача «RU авто»: группа выходов тарифа, `node_name` без страны."""
+    service, api_adapter, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
+    mocker.patch(
+        "bot.vpn.services.write_bundle",
+        new=mocker.AsyncMock(
+            return_value=(tmp_path / "a.conf", tmp_path / "a.vpn", tmp_path / "a.png")
+        ),
+    )
+    user_out.current_subscription.type = "premium"
+
+    _, _, _, pub_key = await service.generate_ru_auto_config(
+        tg_user=SimpleNamespace(id=1, username="u", first_name="J", last_name="D")
+    )
+
+    assert pub_key == "PUBKEY"
+    assert awgr.add_new_config.await_args.kwargs["balance"] == ["u_de", "u_sof"]
+    assert awgr.add_new_config.await_args.kwargs["exit_id"] is None
+    assert api_adapter.add_config.await_args.kwargs["node_name"] == RU_AUTO_NODE
+
+
+@pytest.mark.asyncio
+async def test_generate_ru_auto_config_without_tier_group_raises(mocker, user_out):
+    """Тариф без группы выходов — отказ, а не клиент «как у всех» мимо тарифа."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    # Уровень `admin` в `tier_map` этой панели не замаплен: валидатор требует
+    # только типы подписок, а админам `_remnawave_tier` отдаёт именно его.
+    mocker.patch.object(settings_bot.core, "admin_ids", {user_out.telegram_id})
+
+    with pytest.raises(AppError):
+        await service.generate_ru_auto_config(
+            tg_user=SimpleNamespace(id=1, username="u", first_name="J", last_name="D")
+        )
+
+    awgr.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_rewrites_only_ru_auto_configs(mocker, user_out):
+    """Смена тарифа переписывает группу у «RU авто», не трогая кнопки локаций."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
+    user_out.current_subscription.type = "premium"
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="ru",
+            pub_key="RU_AUTO_KEY",
+            node_name=RU_AUTO_NODE,
+            backend=VPNBackend.AWGR,
+            config_ids=["RU_AUTO_KEY"],
+            created_at=datetime.now(),
+        ),
+        SVPNConfigOut(
+            id=2,
+            file_name="de",
+            pub_key="DE_KEY",
+            node_name="de",
+            backend=VPNBackend.AWGR,
+            config_ids=["DE_KEY"],
+            created_at=datetime.now(),
+        ),
+    ]
+
+    await service.sync_awgr_tier(user=user_out)
+
+    awgr.set_balance_group.assert_awaited_once_with(
+        "RU_AUTO_KEY", ["u_de", "u_sof"], note=f"tg_id={user_out.telegram_id}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_skips_missing_panel_client(mocker, user_out):
+    """Клиента на панели уже нет — оплата не падает из-за «призрака» в БД."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.return_value = "u_de"
+    awgr.set_balance_group.side_effect = AwgrClientNotFoundError(public_key="GHOST")
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="ru",
+            pub_key="GHOST",
+            node_name=RU_AUTO_NODE,
+            backend=VPNBackend.AWGR,
+            config_ids=["GHOST"],
+            created_at=datetime.now(),
+        )
+    ]
+
+    await service.sync_awgr_tier(user=user_out)
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_noop_without_integration(mocker, user_out):
+    """Панель выключена — синхронизация молча пропускается."""
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=None
+    )
+
+    await service.sync_awgr_tier(user=user_out)
 
 
 @pytest.mark.asyncio

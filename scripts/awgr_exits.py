@@ -59,16 +59,25 @@ async def report() -> int:
                 print(f"  ·  {name:<6} каскад не настроен (прямой путь)")
 
         refs = {
-            name: node.cascade_exit
+            f"нода {name}": node.cascade_exit
             for name, node in settings_bot.vpn.nodes.items()
             if node.cascade_exit is not None
         }
+        awgr_settings = settings_bot.awgr
+        if awgr_settings is not None:
+            refs.update(
+                {
+                    f"тариф {tier} → {ref}": ref
+                    for tier, group in awgr_settings.tier_exits.items()
+                    for ref in group
+                }
+            )
         checks = await check_cascade_exits(adapter, refs)
         for check in checks:
             if check.ok:
-                print(f"  ✅ {check.node:<6} {check.ref!r} -> {check.exit_id}")
+                print(f"  ✅ {check.source:<28} {check.ref!r} -> {check.exit_id}")
             else:
-                print(f"  ❌ {check.node:<6} {check.ref!r}: {check.error}")
+                print(f"  ❌ {check.source:<28} {check.ref!r}: {check.error}")
         return 0 if all(check.ok for check in checks) else 1
     except AwgrError as exc:
         print(f"❌ {exc}")

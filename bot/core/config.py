@@ -442,7 +442,9 @@ class PaymentSettings(SettingsCommon):
 # Продублированы строками, а не импортом enum из `api/`, чтобы не тянуть в
 # `bot/` зависимость на пакет с SQLAlchemy-моделями — bot никогда не
 # импортирует `api/` (общаться с ним можно только через `APIClient`).
-REMNAWAVE_SUBSCRIPTION_TIERS: tuple[str, ...] = (
+# Проверяются обе панели: Remnawave сверяет с ними `tier_map` своих squad'ов,
+# AWG-Router — `tier_map` групп выходов RU auto.
+SUBSCRIPTION_TIERS: tuple[str, ...] = (
     "trial",
     "standard",
     "premium",
@@ -469,7 +471,7 @@ class RemnawaveSettings(SettingsCommon):
         squads (dict[str, list[UUID]]): Наборы squad-идентификаторов панели
             по ключу уровня подписки (например, "standard"/"premium").
         tier_map (dict[str, str]): Соответствие значения `SubscriptionType`
-            (см. `REMNAWAVE_SUBSCRIPTION_TIERS`) ключу в `squads`.
+            (см. `SUBSCRIPTION_TIERS`) ключу в `squads`.
         protocols (list[VPNProtocol]): Протоколы, которые раскатаны на
             серверах панели. Пишутся в `VPNConfig.protocol` при выдаче
             подписки — панель про них не спрашиваем: лишний запрос ради поля,
@@ -512,9 +514,7 @@ class RemnawaveSettings(SettingsCommon):
                 интеграция включена (`enabled=True`), а `token` пуст.
 
         """
-        missing_types = [
-            t for t in REMNAWAVE_SUBSCRIPTION_TIERS if t not in self.tier_map
-        ]
+        missing_types = [t for t in SUBSCRIPTION_TIERS if t not in self.tier_map]
         if missing_types:
             raise ValueError(
                 f"remnawave.tier_map не содержит типы подписок: {missing_types}"
@@ -574,6 +574,12 @@ class AwgrSettings(SettingsCommon):
         entry_node (str): Ключ ноды в `[vpn.nodes]`, на которой стоит панель
             (РФ-вход). Нужен, чтобы знать её `protocol_version` для
             `VPNConfig.protocol` и показывать локацию входа в сообщениях.
+        tier_exits (dict[str, list[str]]): Наборы выходов панели по ключу
+            уровня подписки — группа балансировки кнопки «RU авто». Выход
+            указывается как `cascade_exit`: именем из панели, именем её
+            интерфейса либо внутренним id. Пусто — кнопки «RU авто» нет.
+        tier_map (dict[str, str]): Соответствие значения `SubscriptionType`
+            (см. `SUBSCRIPTION_TIERS`) ключу в `tier_exits`.
         timeout (float): Таймаут чтения/записи запроса к панели. Заметно
             больше дефолта `APIClient` (5 с): на создании и удалении клиента
             панель переписывает конфиг сервера и синхронизирует интерфейс,
@@ -596,6 +602,8 @@ class AwgrSettings(SettingsCommon):
     password: SecretStr = SecretStr("")
     totp_secret: SecretStr = SecretStr("")
     entry_node: str = "ru"
+    tier_exits: dict[str, list[str]] = {}
+    tier_map: dict[str, str] = {}
     timeout: float = 20.0
     connect_timeout: float = 5.0
     enabled: bool = False
@@ -608,9 +616,29 @@ class AwgrSettings(SettingsCommon):
         path = self.base_path.strip("/")
         return f"/{path}" if path else ""
 
+    @property
+    def ru_auto_enabled(self) -> bool:
+        """Кнопка «RU авто» настроена: панель включена и группы выходов заданы."""
+        return self.enabled and bool(self.tier_exits)
+
+    def exits_for_tier(self, tier: str) -> list[str]:
+        """Выходы группы балансировки для уровня подписки.
+
+        Args:
+            tier: Значение `SubscriptionType` либо "admin".
+
+        Returns
+            list[str]: Ссылки на выходы панели. Пустой список, если уровень
+                не замаплен — вызывающий код обязан счесть это отказом, а не
+                «балансировать по всем выходам»: пустая группа у панели
+                означала бы правило без выходов.
+
+        """
+        return list(self.tier_exits.get(self.tier_map.get(tier, ""), ()))
+
     @model_validator(mode="after")
     def _validate_credentials(self) -> "AwgrSettings":
-        """Требует пароль при включённой интеграции.
+        """Требует пароль при включённой интеграции и согласованность тиров.
 
         Returns
             AwgrSettings: Валидированный экземпляр.
@@ -618,11 +646,37 @@ class AwgrSettings(SettingsCommon):
         Raises
             ValueError: Если `enabled=True`, а `password` пуст — без него
                 адаптер не получит сессию, и каждая выдача конфига падала бы
-                ошибкой авторизации уже в рантайме.
+                ошибкой авторизации уже в рантайме. Либо если заданы
+                `tier_exits`, но `tier_map` их не покрывает: тогда часть
+                пользователей жала бы кнопку «RU авто» и получала отказ.
 
         """
         if self.enabled and not self.password.get_secret_value():
             raise ValueError("awgr.password не может быть пустым при awgr.enabled=true")
+
+        if not self.tier_exits:
+            # RU auto не настроен — кнопки нет, проверять нечего.
+            return self
+
+        missing_types = [t for t in SUBSCRIPTION_TIERS if t not in self.tier_map]
+        if missing_types:
+            raise ValueError(
+                f"awgr.tier_map не содержит типы подписок: {missing_types}"
+            )
+
+        unknown_keys = sorted(
+            {v for v in self.tier_map.values() if v not in self.tier_exits}
+        )
+        if unknown_keys:
+            raise ValueError(
+                f"awgr.tier_map ссылается на отсутствующие в tier_exits "
+                f"ключи: {unknown_keys}"
+            )
+
+        empty_groups = [key for key, ids in self.tier_exits.items() if not ids]
+        if empty_groups:
+            raise ValueError(f"awgr.tier_exits содержит пустые списки: {empty_groups}")
+
         return self
 
 

@@ -7,7 +7,7 @@ import pytest
 
 from bot.app_error.api_error import APIClientConnectionError, APIClientHTTPError
 from bot.app_error.schema import ErrorDetail
-from bot.core.config import REMNAWAVE_SUBSCRIPTION_TIERS
+from bot.core.config import SUBSCRIPTION_TIERS
 from bot.vpn.utils.panel_protocol import PanelAdapter
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 from bot.vpn.utils.remnawave.exceptions import (
@@ -47,8 +47,8 @@ def _user_envelope(
 
 
 def _tier_map() -> dict[str, str]:
-    """tier_map, покрывающий все значения REMNAWAVE_SUBSCRIPTION_TIERS."""
-    return {t: t for t in REMNAWAVE_SUBSCRIPTION_TIERS}
+    """tier_map, покрывающий все значения SUBSCRIPTION_TIERS."""
+    return {t: t for t in SUBSCRIPTION_TIERS}
 
 
 def _squads() -> dict[str, list]:

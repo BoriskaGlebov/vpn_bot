@@ -1,6 +1,7 @@
 from bot.core.config import settings_bot
 from bot.utils.formatting import format_vpn_location
 from shared.enums.vpn_enum import VPNBackend
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 # Подписи кнопок для бэкенда — текст для пользователя, а не значения enum.
 # Раньше это были значения отдельного bot/users/enums.py::VPNProtocol,
@@ -24,15 +25,16 @@ def format_config_location(
 
     У Remnawave локации нет (одна панель, `node_name=None`) — показываем
     фирменную подпись бэкенда (`BACKEND_LABELS`) вместо «❔ неизвестно»,
-    которое отдаёт `format_vpn_location` для пустой ноды. Для прочих
-    бэкендов — страна по ноде, как раньше.
+    которое отдаёт `format_vpn_location` для пустой ноды. У «RU авто» ноды
+    тоже нет (страну выбирает балансировщик панели) — показывается режим.
+    Для прочих бэкендов — страна по ноде, как раньше.
 
     Args:
         backend: Бэкенд конфига ("amnezia"/"remnawave" или `None`
             у старых записей).
         node_name: Имя ноды/локации конфига.
         short: Компактный вид для кнопок (прокидывается в
-            `format_vpn_location`); для Remnawave не влияет.
+            `format_vpn_location`); для Remnawave и «RU авто» не влияет.
 
     Returns
         str: Метка локации конфига.
@@ -40,6 +42,8 @@ def format_config_location(
     """
     if backend == VPNBackend.REMNAWAVE:
         return BACKEND_LABELS[VPNBackend.REMNAWAVE]
+    if node_name == RU_AUTO_NODE:
+        return RU_AUTO_LOCATION
     return format_vpn_location(node_name, short=short)
 
 

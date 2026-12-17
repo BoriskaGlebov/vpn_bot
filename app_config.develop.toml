@@ -175,6 +175,22 @@ client_host = "vps09-awg.boris-guard.pro"
 entry_node = "ru"
 enabled = true
 
+# Кнопка «🇷🇺 RU авто»: конфиг РФ-входа без выбора страны — выход подбирает
+# балансировщик панели среди группы, доступной тарифу. Выходы указываются так
+# же, как cascade_exit (имя из панели, имя интерфейса или id). Пустая секция
+# [awgr.tier_exits] — кнопки нет.
+[awgr.tier_exits]
+standard = ["GERMANY", "FRANCE"]
+premium = ["GERMANY", "FRANCE", "STOCKHOLM", "SOFIA"]
+
+[awgr.tier_map]
+trial = "standard"
+standard = "standard"
+premium = "premium"
+founder = "premium"
+ultimate = "premium"
+admin = "premium"
+
 # === DB ===
 [db]
 # * Настройки базы данных PostgreSQL по умолчанию postgres

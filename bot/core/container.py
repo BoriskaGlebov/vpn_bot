@@ -293,12 +293,14 @@ class Container:
         await self._check_cascade_exits()
 
     async def _check_cascade_exits(self) -> None:
-        """Сверяет `cascade_exit` нод с выходами панели AWG-Router.
+        """Сверяет выходы из конфига с теми, что есть на панели AWG-Router.
 
-        Опечатка в конфиге или удалённый на панели выход иначе всплыли бы
-        только у первого пользователя, нажавшего кнопку локации. Старт при
-        этом не прерывается: панель бывает недоступна временно, а остальные
-        сценарии бота (подписки, оплата, Remnawave) от неё не зависят.
+        Проверяются `cascade_exit` нод (кнопки локаций) и группы
+        `[awgr.tier_exits]` (кнопка «RU авто»). Опечатка в конфиге или
+        удалённый на панели выход иначе всплыли бы только у первого
+        пользователя, нажавшего кнопку. Старт при этом не прерывается: панель
+        бывает недоступна временно, а остальные сценарии бота (подписки,
+        оплата, Remnawave) от неё не зависят.
         """
         awgr_settings = settings_bot.awgr
         if self.awgr is None or awgr_settings is None:
@@ -309,27 +311,34 @@ class Container:
             logger.error("Каскад: {}", problem)
 
         refs = {
-            name: node.cascade_exit
+            f"нода {name}": node.cascade_exit
             for name, node in settings_bot.vpn.nodes.items()
             if node.cascade_exit is not None
         }
+        refs.update(
+            {
+                f"тариф {tier} → {ref}": ref
+                for tier, group in awgr_settings.tier_exits.items()
+                for ref in group
+            }
+        )
         if not refs:
             return
 
         for check in await check_cascade_exits(self.awgr, refs):
             if check.ok:
                 logger.info(
-                    "Каскад: нода {} -> выход панели {!r} ({})",
-                    check.node,
+                    "Каскад: {} -> выход панели {!r} ({})",
+                    check.source,
                     check.ref,
                     check.exit_id,
                 )
             else:
                 logger.error(
-                    "Каскад: выход {!r} ноды {} не подтверждён панелью — "
-                    "выдача конфигов этой локации упадёт: {}",
+                    "Каскад: выход {!r} ({}) не подтверждён панелью — "
+                    "выдача таких конфигов упадёт: {}",
                     check.ref,
-                    check.node,
+                    check.source,
                     check.error,
                 )
 

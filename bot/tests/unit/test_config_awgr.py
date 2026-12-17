@@ -1,9 +1,12 @@
 import pytest
 from pydantic import ValidationError
 
-from bot.core.config import AwgrSettings, VPNNode
+from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, VPNNode
 
 pytestmark = pytest.mark.vpn
+
+TIER_EXITS = {"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]}
+TIER_MAP = {t: "standard" for t in SUBSCRIPTION_TIERS}
 
 
 @pytest.mark.asyncio
@@ -40,3 +43,64 @@ async def test_node_cascade_exit_is_optional():
     node = VPNNode(host="h", username="u", container="c")
 
     assert node.cascade_exit is None
+
+
+@pytest.mark.asyncio
+async def test_ru_auto_disabled_without_tier_exits():
+    """Без `tier_exits` кнопки «RU авто» нет, даже если панель включена."""
+    settings = AwgrSettings(api_url="panel.example", enabled=True, password="p")
+
+    assert settings.ru_auto_enabled is False
+    assert settings.exits_for_tier("standard") == []
+
+
+@pytest.mark.asyncio
+async def test_exits_for_tier_resolves_through_tier_map():
+    """Тип подписки отображается в группу выходов через `tier_map`."""
+    settings = AwgrSettings(
+        api_url="panel.example",
+        enabled=True,
+        password="p",
+        tier_exits=TIER_EXITS,
+        tier_map={**TIER_MAP, "premium": "premium"},
+    )
+
+    assert settings.ru_auto_enabled is True
+    assert settings.exits_for_tier("standard") == ["GERMANY"]
+    assert settings.exits_for_tier("premium") == ["GERMANY", "SOFIA"]
+    # Незамапленный уровень — пустая группа: вызывающий код обязан отказать,
+    # а не выдать доступ «по всем выходам».
+    assert settings.exits_for_tier("admin") == []
+
+
+@pytest.mark.asyncio
+async def test_tier_map_must_cover_all_subscription_types():
+    """Незамапленный тип подписки роняет старт, а не кнопку у пользователя."""
+    with pytest.raises(ValidationError, match="tier_map не содержит"):
+        AwgrSettings(
+            api_url="panel.example",
+            tier_exits=TIER_EXITS,
+            tier_map={t: "standard" for t in SUBSCRIPTION_TIERS if t != "premium"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_tier_map_cannot_point_to_missing_group():
+    """Опечатка в имени группы видна на старте, а не при нажатии кнопки."""
+    with pytest.raises(ValidationError, match="отсутствующие в tier_exits"):
+        AwgrSettings(
+            api_url="panel.example",
+            tier_exits=TIER_EXITS,
+            tier_map={t: "ghost" for t in SUBSCRIPTION_TIERS},
+        )
+
+
+@pytest.mark.asyncio
+async def test_empty_tier_group_rejected():
+    """Пустая группа выходов — отказ: правило без выходов панель не примет."""
+    with pytest.raises(ValidationError, match="пустые списки"):
+        AwgrSettings(
+            api_url="panel.example",
+            tier_exits={"standard": []},
+            tier_map=TIER_MAP,
+        )

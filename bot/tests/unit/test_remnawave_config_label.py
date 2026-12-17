@@ -6,6 +6,7 @@ from bot.users.schemas import SVPNConfigOut
 from bot.users.utils.text_generator import format_config_location
 from bot.utils.formatting import format_vpn_location
 from bot.vpn.keyboards.inline_kb import my_configs_kb
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 pytestmark = pytest.mark.vpn
 
@@ -44,6 +45,17 @@ def test_format_config_location_non_remnawave_delegates_to_format_vpn_location()
     """Прочие бэкенды -> метка как у format_vpn_location(node_name)."""
     assert format_config_location("amnezia", "sof") == format_vpn_location("sof")
     assert format_config_location(None, None) == format_vpn_location(None)
+
+
+def test_format_config_location_ru_auto_shows_mode():
+    """«RU авто» -> режим выдачи: ноды у конфига нет, страну выбирает панель."""
+    assert format_config_location("awgr", RU_AUTO_NODE) == RU_AUTO_LOCATION
+    assert "❔" not in format_config_location("awgr", RU_AUTO_NODE, short=True)
+
+
+def test_format_config_location_cascade_location_stays_country():
+    """Каскадная кнопка локации -> страна ноды, как у прямого подключения."""
+    assert format_config_location("awgr", "sof") == format_vpn_location("sof")
 
 
 def test_format_config_location_passes_short_flag():

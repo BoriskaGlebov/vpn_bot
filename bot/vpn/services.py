@@ -29,11 +29,13 @@ from bot.vpn.utils.amnezia_wg import (
     AsyncSSHClientWG3,
 )
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exceptions import AwgrClientNotFoundError
 from bot.vpn.utils.config_bundle import write_bundle
 from bot.vpn.utils.mtproto import HostDockerSSHClient, MTProtoProxy
 from bot.vpn.utils.panel_protocol import PanelAdapter
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
+from shared.vpn.locations import RU_AUTO_NODE
 
 ssh_lock = asyncio.Lock()
 remnawave_lock = asyncio.Lock()
@@ -439,6 +441,110 @@ class VPNService:
         end = subscription_end_aware(sub)
 
         exit_id = await self.awgr.resolve_exit(exit_ref)
+        return await self._issue_awgr_config(
+            user=user,
+            end=end,
+            node_name=node_name,
+            location_prefix=server_info.location_prefix,
+            exit_id=exit_id,
+        )
+
+    async def generate_ru_auto_config(
+        self, tg_user: TGUser
+    ) -> tuple[Path, Path, Path, str]:
+        """Выдаёт конфиг «RU авто»: РФ-вход, страну выбирает панель.
+
+        В отличие от кнопки локации, выход не фиксируется: клиенту пишется
+        личное правило с группой выходов его тарифа
+        (`[awgr.tier_exits]`/`[awgr.tier_map]`), и дальше панель сама
+        распределяет его между ними по загрузке, а с упавшего выхода уводит.
+        Стандартная подписка получает свою группу, премиум — расширенную.
+
+        Названием подключения в приложении идёт префикс РФ-входа, а не страна
+        выхода: страна у этого конфига не одна и со временем меняется.
+
+        Args:
+            tg_user: Telegram-пользователь.
+
+        Returns
+            tuple[Path, Path, Path, str]: Пути к `.conf`, `.vpn`, QR-коду и
+                публичный ключ клиента панели.
+
+        Raises
+            AppError: Интеграция с панелью выключена либо `[awgr.tier_exits]`
+                не задан (кнопки в этом случае нет — значит, устаревшее меню).
+            VPNLimitError: Достигнут лимит конфигов тарифа.
+            SubscriptionNotFoundError: Нет действующей подписки.
+            AwgrError: Ошибка панели AWG-Router.
+            APIClientError: Ошибка сохранения конфига в БД (после попытки
+                отката на панели).
+
+        """
+        awgr_settings = settings_bot.awgr
+        if self.awgr is None or awgr_settings is None:
+            raise AppError("RU авто недоступен: интеграция с панелью выключена")
+
+        logger.info("Генерация конфига RU авто tg_id={}", tg_user.id)
+
+        user, sub = await self._require_slot_and_subscription(tg_user)
+        end = subscription_end_aware(sub)
+
+        tier = self._remnawave_tier(user.telegram_id, sub)
+        refs = awgr_settings.exits_for_tier(tier)
+        if not refs:
+            raise AppError(
+                f"RU авто не настроен для тарифа {tier}: "
+                f"нет выходов в [awgr.tier_exits]"
+            )
+        balance = [await self.awgr.resolve_exit(ref) for ref in refs]
+
+        return await self._issue_awgr_config(
+            user=user,
+            end=end,
+            node_name=RU_AUTO_NODE,
+            location_prefix=self._entry_prefix(),
+            balance=balance,
+        )
+
+    async def _issue_awgr_config(
+        self,
+        *,
+        user: SUserOut,
+        end: datetime | None,
+        node_name: str,
+        location_prefix: str,
+        exit_id: str | None = None,
+        balance: list[str] | None = None,
+    ) -> tuple[Path, Path, Path, str]:
+        """Заводит клиента на панели, собирает файлы и пишет `VPNConfig`.
+
+        Общая часть обеих кнопок каскада — локации (фиксированный `exit_id`)
+        и «RU авто» (группа `balance`): различается только маршрут, который
+        задаётся клиенту на панели.
+
+        Args:
+            user: Пользователь с уже проверенными подпиской и лимитом слотов.
+            end: Момент окончания доступа; `None` — бессрочно.
+            node_name: Значение `VPNConfig.node_name` — ключ ноды либо
+                `RU_AUTO_NODE`.
+            location_prefix: Префикс для имён файлов и названия подключения.
+            exit_id: Фиксированный выход панели.
+            balance: Группа выходов для балансировки (взаимоисключима с
+                `exit_id`).
+
+        Returns
+            tuple[Path, Path, Path, str]: Пути к `.conf`, `.vpn`, QR-коду и
+                публичный ключ клиента панели.
+
+        Raises
+            AwgrError: Ошибка панели AWG-Router.
+            APIClientError: Ошибка сохранения конфига в БД (после попытки
+                отката на панели).
+
+        """
+        if self.awgr is None:
+            raise AppError("Каскад не настроен: нет секции [awgr]")
+
         file_stem = uuid.uuid4().hex[:6]
         client_name = f"{user.username or user.telegram_id}_{file_stem}"
 
@@ -446,6 +552,7 @@ class VPNService:
         public_key = await self.awgr.add_new_config(
             name=client_name,
             exit_id=exit_id,
+            balance=balance,
             expires_at=end,
             note=f"tg_id={user.telegram_id}",
             host=awgr_settings.client_host if awgr_settings else "",
@@ -455,9 +562,9 @@ class VPNService:
             config = await self.awgr.fetch_config(public_key)
             file_conf, file_vpn, file_qr = await write_bundle(
                 name=file_stem,
-                location_prefix=server_info.location_prefix,
+                location_prefix=location_prefix,
                 conf_text=config.conf,
-                vpn_link=self._cascade_vpn_link(config.conf, server_info),
+                vpn_link=self._cascade_vpn_link(config.conf, location_prefix),
             )
             await self.api_adapter.add_config(
                 tg_id=user.telegram_id,
@@ -471,7 +578,7 @@ class VPNService:
         except (APIClientError, AppError):
             logger.error(
                 "Каскадный конфиг не сохранён tg_id={} — откат клиента панели pk={}",
-                tg_user.id,
+                user.telegram_id,
                 public_key,
             )
             try:
@@ -483,17 +590,29 @@ class VPNService:
                 logger.critical(
                     "Откат клиента панели не удался (остался на панели, "
                     "удалить вручную) tg_id={} pk={}: {}",
-                    tg_user.id,
+                    user.telegram_id,
                     public_key,
                     rollback_exc,
                 )
             raise
 
-        logger.info("Каскадный конфиг выдан tg_id={} pk={}", tg_user.id, public_key)
+        logger.info(
+            "Каскадный конфиг выдан tg_id={} pk={} loc={}",
+            user.telegram_id,
+            public_key,
+            node_name,
+        )
         return file_conf, file_vpn, file_qr, public_key
 
     @staticmethod
-    def _cascade_vpn_link(conf_text: str, server_info: VPNNode) -> str:
+    def _entry_prefix() -> str:
+        """Префикс локации РФ-входа — название подключения у «RU авто»."""
+        awgr = settings_bot.awgr
+        entry = settings_bot.vpn.get_optional(awgr.entry_node) if awgr else None
+        return entry.location_prefix if entry else "RU"
+
+    @staticmethod
+    def _cascade_vpn_link(conf_text: str, location_prefix: str) -> str:
         """Собирает ссылку `vpn://…` каскадного конфига своими силами.
 
         Готовую ссылку панель тоже отдаёт, но названием подключения в ней
@@ -508,8 +627,9 @@ class VPNService:
 
         Args:
             conf_text: Текст `.conf`, который отдала панель.
-            server_info: Нода-локация — её `location_prefix` идёт в название
-                подключения.
+            location_prefix: Название подключения — префикс страны выхода у
+                кнопки локации либо префикс РФ-входа у «RU авто», где страна
+                не одна.
 
         Returns
             str: Ссылка вида `vpn://<base64>`.
@@ -529,7 +649,7 @@ class VPNService:
             host=endpoint_host.strip("[]"),
             port=endpoint_port(fields),
             container=entry.container if entry else "amnezia-awg2",
-            description=server_info.location_prefix,
+            description=location_prefix,
             dns_servers=fields.get("DNS", ""),
         )
 
@@ -790,6 +910,55 @@ class VPNService:
                 continue
             for config_id in cfg.config_ids or []:
                 await self.remnawave.set_tier(config_id, sub_type)
+
+    async def sync_awgr_tier(self, user: SUserOut) -> None:
+        """Пересобирает группы выходов «RU авто» под текущий тариф.
+
+        Вызывается после оплаты/смены подписки: группа выходов записана в
+        правило клиента на панели в момент выдачи, поэтому без пересборки
+        апгрейд standard -> premium не открывал бы новые страны до
+        перевыпуска конфига, а даунгрейд оставлял бы премиум-выходы.
+
+        Трогаются только конфиги «RU авто» (`node_name == RU_AUTO_NODE`): у
+        кнопок локаций выход фиксирован пользователем, и балансировка к ним
+        отношения не имеет. Если интеграция выключена, групп нет в конфиге
+        или у пользователя нет подписки — no-op.
+
+        Args:
+            user: Пользователь с уже применённой подпиской.
+
+        Raises
+            PanelError: При ошибке работы с панелью — вызывающий код логирует
+                и не поднимает выше, чтобы не откатывать прошедшую оплату.
+
+        """
+        awgr_settings = settings_bot.awgr
+        if self.awgr is None or awgr_settings is None:
+            return
+
+        sub = user.current_subscription
+        if sub is None:
+            return
+
+        refs = awgr_settings.exits_for_tier(self._remnawave_tier(user.telegram_id, sub))
+        if not refs:
+            return
+
+        exit_ids = [await self.awgr.resolve_exit(ref) for ref in refs]
+        note = f"tg_id={user.telegram_id}"
+        for cfg in user.vpn_configs:
+            if cfg.backend != VPNBackend.AWGR or cfg.node_name != RU_AUTO_NODE:
+                continue
+            for config_id in cfg.config_ids or []:
+                try:
+                    await self.awgr.set_balance_group(config_id, exit_ids, note=note)
+                except AwgrClientNotFoundError:
+                    # Клиента на панели уже нет (удалён вручную) — запись в БД
+                    # переживёт это сама, а валить за собой остальные конфиги
+                    # и оплату такой «призрак» не должен.
+                    logger.warning(
+                        "RU авто: клиента панели нет, пропускаю pk={}", config_id
+                    )
 
     async def _delete_from_ssh_nodes(
         self, pub_key: str, file_name: str, node_name: str | None = None

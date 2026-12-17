@@ -37,19 +37,22 @@ def main_kb(
         )
         if remnawave_enabled:
             builder.row(KeyboardButton(text=MainMenuText.VPN_PRO.value))
+        ru_auto_enabled = (
+            settings_bot.awgr is not None and settings_bot.awgr.ru_auto_enabled
+        )
+        if ru_auto_enabled:
+            builder.row(KeyboardButton(text=MainMenuText.RU_AUTO.value))
         for location in settings_bot.vpn.standard_nodes():
             node = settings_bot.vpn.get(location)
             if node.amnezia_available:
                 builder.add(
                     KeyboardButton(text=vpn_button_text(VPNBackend.AMNEZIA, location)),
                 )
-        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому
-        # количество первых "одиночных" строк зависит от того, была ли
-        # добавлена кнопка `VPN Pro` (`PREMIUM` — всегда).
-        if remnawave_enabled:
-            builder.adjust(1, 1, 2)
-        else:
-            builder.adjust(1, 2)
+        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому число
+        # первых "одиночных" строк зависит от того, какие панельные кнопки
+        # вообще показаны (`PREMIUM` — всегда, остальные — по настройкам).
+        single_rows = 1 + int(remnawave_enabled) + int(ru_auto_enabled)
+        builder.adjust(*([1] * single_rows), 2)
     subscription_button_text = (
         MainMenuText.MY_SUBSCRIPTION.value
         if active_subscription

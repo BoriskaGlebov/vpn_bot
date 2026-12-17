@@ -174,6 +174,33 @@ async def test_cascade_lock_key_is_per_location(mocker, router, message, state):
 
 
 @pytest.mark.asyncio
+async def test_get_config_ru_auto_uses_own_lock_and_service_path(
+    mocker, router, message, state
+):
+    """«RU авто» идёт своим путём и своим локом — не мешает кнопкам локаций."""
+    router.redis.set.return_value = True
+    router.vpn_service.generate_ru_auto_config.return_value = (
+        Path("/tmp/WGRUabc.conf"),
+        Path("/tmp/VPNRUabc.vpn"),
+        Path("/tmp/QRRUabc.png"),
+        "PUBKEY",
+    )
+    message.answer_media_group = mocker.AsyncMock()
+    message.answer_photo = mocker.AsyncMock()
+    mocker.patch("pathlib.Path.unlink")
+
+    await router.get_config_ru_auto(message=message, state=state)
+
+    router.vpn_service.generate_ru_auto_config.assert_awaited_once()
+    router.vpn_service.generate_cascade_config.assert_not_awaited()
+    assert (
+        router.redis.set.await_args.kwargs["key"]
+        == f"vpn:config:{message.from_user.id}:awgr:ru_auto"
+    )
+    message.answer_media_group.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_location_flag_reaches_handler_via_real_dispatch(
     mocker, router, make_fake_message, state
 ):

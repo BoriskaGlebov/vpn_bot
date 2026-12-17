@@ -119,9 +119,9 @@ class SubscriptionService:
         """Продлевает сроки на панелях и синхронизирует squad'ы после оплаты.
 
         Касается обеих панелей: Remnawave (`expireAt` + squad'ы тарифа) и
-        каскада AWG-Router (срок клиента). Ошибка панели только логируется
-        (не откатывает прошедшую оплату) — срок и тир пересчитываются при
-        следующем продлении.
+        каскада AWG-Router (срок клиента + группа выходов «RU авто»). Ошибка
+        панели только логируется (не откатывает прошедшую оплату) — срок и
+        тир пересчитываются при следующем продлении.
 
         Args:
             user: Пользователь с уже применённой подпиской.
@@ -130,6 +130,7 @@ class SubscriptionService:
         try:
             await self.vpn_service.extend_user_panel_subscriptions(user=user)
             await self.vpn_service.sync_remnawave_tier(user=user)
+            await self.vpn_service.sync_awgr_tier(user=user)
         except PanelError as exc:
             logger.error(
                 "Не удалось применить оплату к панелям tg_id={}: {}",

@@ -9,6 +9,7 @@
 
 from api.core.config import settings_api
 from shared.enums.vpn_enum import VPNBackend
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 UNKNOWN_NODE_COUNTRY = "—"
 REMNAWAVE_LOCATION = "🌐 Все локации"
@@ -43,15 +44,22 @@ def resolve_location(backend: str | None, node_name: str | None) -> str:
     Поэтому для Remnawave показывается `REMNAWAVE_LOCATION`, а не прочерк,
     который выглядел как недозаполненные данные (#442).
 
+    У каскадного «RU авто» (`node_name == RU_AUTO_NODE`) ноды нет по той же
+    причине: клиент подключается к РФ-входу, а страну выхода выбирает
+    балансировщик панели и со временем меняет. Каскадные конфиги кнопок
+    локаций сюда не попадают — у них `node_name` обычный.
+
     Args:
         backend (str | None): Бэкенд конфига (значения `VPNBackend`).
         node_name (str | None): Имя ноды конфига.
 
     Returns
-        str: "🌐 Все локации" для Remnawave, иначе страна ноды либо
-            `UNKNOWN_NODE_COUNTRY`.
+        str: "🌐 Все локации" для Remnawave, режим для «RU авто», иначе
+            страна ноды либо `UNKNOWN_NODE_COUNTRY`.
 
     """
     if backend == VPNBackend.REMNAWAVE:
         return REMNAWAVE_LOCATION
+    if node_name == RU_AUTO_NODE:
+        return RU_AUTO_LOCATION
     return resolve_country(node_name)
