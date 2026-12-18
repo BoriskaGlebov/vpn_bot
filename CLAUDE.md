@@ -179,15 +179,45 @@ via `bot/scheduler/utils/scheduler_cron.py`; it drives subscription expiry remin
 
 ### VPN backends
 
-Two VPN backends are supported side by side: Amnezia/WireGuard (config generation and SSH-based
-management in `bot/vpn/utils/amnezia_*.py`, one node per location) and Remnawave
-(`RemnawaveAdapter` in `bot/vpn/utils/remnawave/`, built once in `Container.__init__` behind the
-`settings_bot.remnawave.enabled` flag — a single panel, not a registry). Remnawave's access unit
-is one panel user (`id`/`shortUuid`): locations are expressed as `activeInternalSquads` (squads by
-tier, see `[remnawave]` `tier_map`), auth is a persistent Bearer token, and the panel returns a
-ready `subscriptionUrl` instead of the bot assembling the link.
+Three backends run side by side; which one a config belongs to is recorded in
+`VPNConfig.backend` (`shared/enums/vpn_enum.py::VPNBackend`), and **deletion/renewal always
+follow the backend of the stored record, never the current settings** — otherwise flipping a
+node to cascade would leave previously issued configs without revocation.
 
-A third backend, XRay/3x-ui, was removed in #380 after the migration to Remnawave — if you find
-leftover mentions of `ThreeXUIAdapter`/`XRayRegistry`/`[vpn.nodes.*.xray]`, they are stale. Note
-that `VPNProtocol.VLESS_REALITY_TCP`/`_XHTTP` are NOT 3x-ui leftovers: Remnawave serves the same
-protocols.
+- **`amnezia`** — direct Amnezia/WireGuard: config generated over SSH inside the node's
+  container (`bot/vpn/utils/amnezia_*.py`), one node per location. Access unit is a peer in
+  the node's `awg0.conf`.
+- **`remnawave`** — `RemnawaveAdapter` (`bot/vpn/utils/remnawave/`), built once in
+  `Container.__init__` behind `settings_bot.remnawave.enabled` — a single panel, not a
+  registry. Access unit is one panel user (`id`/`shortUuid`); locations are
+  `activeInternalSquads` (squads by tier, `[remnawave] tier_map`), auth is a persistent Bearer
+  token, and the panel returns a ready `subscriptionUrl` instead of the bot assembling a link.
+- **`awgr`** — cascade through the [AWG-Router](https://github.com/r-slashslash/AWG-Router)
+  panel on the RU entry node (`AwgRouterAdapter` in `bot/vpn/utils/awgr/`, gated by
+  `settings_bot.awgr.enabled`). The client connects to the RU entry; the panel routes its
+  traffic to an exit abroad. Access unit is a panel client keyed by WireGuard public key
+  (stored in both `VPNConfig.pub_key` and `config_ids`).
+
+Cascade specifics worth knowing before touching `bot/vpn/utils/awgr/`:
+
+- The panel **cannot route by source address** — its rules only express *where to*
+  (destination network/domain lists) and *through what* (`outbound`/balance group). Per-tier
+  splitting is therefore done with a per-client rule (`rules_mode: custom`), never with
+  subnets. See `set_balance_group`.
+- A rule requires a non-empty list, so "all traffic" is a manual `0.0.0.0/0` list. The panel
+  deletes any list no rule references, so `ensure_all_traffic_list` re-creates it on every
+  issuance and finds it by `addresses == 2**32` rather than by name.
+- Auth is password (+ TOTP) exchanged for a 4-hour cookie session; the adapter re-logs in on
+  401. Each TOTP code is single-use on the panel's side.
+- "Client not found" is **404** on `PUT /api/limits`, but **400 with `err.not_found`** on
+  `DELETE /api/users` — `_map_http_error` handles both.
+- Which path a location button takes is decided by `VPNService.cascade_exit_for`:
+  `cascade_exit` set on the node **and** the integration enabled → cascade; otherwise the
+  direct SSH path, which is deliberately kept as a fallback (#458).
+- `RU_AUTO_NODE` (`shared/vpn/locations.py`) is the `node_name` for «RU авто» configs: they
+  have no single country, so both the bot and the admin UI show the mode instead of a flag.
+
+A fourth backend, XRay/3x-ui, was removed in #380 after the migration to Remnawave — if you
+find leftover mentions of `ThreeXUIAdapter`/`XRayRegistry`/`[vpn.nodes.*.xray]`, they are
+stale. Note that `VPNProtocol.VLESS_REALITY_TCP`/`_XHTTP` are NOT 3x-ui leftovers: Remnawave
+serves the same protocols.
