@@ -48,18 +48,19 @@ def main_kb(
                 builder.add(
                     KeyboardButton(text=vpn_button_text(VPNBackend.AMNEZIA, location)),
                 )
-        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому число
-        # первых "одиночных" строк зависит от того, какие панельные кнопки
-        # вообще показаны (`PREMIUM` — всегда, остальные — по настройкам).
-        single_rows = 1 + int(remnawave_enabled) + int(ru_auto_enabled)
-        builder.adjust(*([1] * single_rows), 2)
+        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому разметка
+        # считается, а не задаётся шаблоном: `PREMIUM` всегда своей строкой,
+        # панельные кнопки (`VPN Pro`, «RU авто») — одной общей, чтобы меню не
+        # росло вниз, дальше локации по две. Последнее число `adjust`
+        # повторяется на все оставшиеся кнопки.
+        panel_buttons = int(remnawave_enabled) + int(ru_auto_enabled)
+        builder.adjust(1, *([panel_buttons] if panel_buttons else []), 2)
     subscription_button_text = (
         MainMenuText.MY_SUBSCRIPTION.value
         if active_subscription
         else MainMenuText.GET_SUBSCRIPTION.value
     )
     builder.row(KeyboardButton(text=subscription_button_text))
-    # builder.row(KeyboardButton(text=MainMenuText.HELP.value))
     if user_telegram_id in settings_bot.core.admin_ids:
         builder.row(KeyboardButton(text=MainMenuText.ADMIN_PANEL.value))
     return builder.as_markup(
