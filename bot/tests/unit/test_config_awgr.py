@@ -115,17 +115,31 @@ async def test_empty_tier_group_rejected():
 # --- нода входа каскада -----------------------------------------------------
 
 
-def _root_config(entry_node: str) -> dict:
-    """Реальный конфиг стадии с подменённой нодой входа каскада.
+ENTRY_NODE = "cascade_entry"
 
-    Собирается из `toml_loader`, а не из минимального словаря: `Settings`
+
+def _root_config(entry_node: str, *, enabled: bool = True) -> dict:
+    """Конфиг стадии с дописанной нодой входа и своей секцией `[awgr]`.
+
+    Базой берётся `toml_loader`, а не минимальный словарь: `Settings`
     требует все секции целиком, и ручная заглушка проверяла бы заглушку.
+    А вот сами `[awgr]` и нода входа задаются здесь, а не берутся из стадии:
+    в `app_config.toml` секции `[awgr]` нет вовсе (на проде каскад выключен),
+    и тест, опирающийся на её наличие, зеленел бы только на develop-конфиге.
     """
+    vpn = toml_loader["vpn"]
     return {
         **toml_loader,
+        "vpn": {
+            **vpn,
+            "nodes": {
+                **vpn["nodes"],
+                ENTRY_NODE: {"host": "h", "username": "u", "container": "c"},
+            },
+        },
         "awgr": {
-            **toml_loader["awgr"],
-            "enabled": True,
+            "api_url": "panel.example",
+            "enabled": enabled,
             "password": "pw",
             "entry_node": entry_node,
         },
@@ -148,16 +162,15 @@ async def test_entry_node_must_exist_in_vpn_nodes():
 @pytest.mark.asyncio
 async def test_existing_entry_node_passes():
     """Нода входа на месте — конфигурация валидна."""
-    settings = Settings(**_root_config("ru"))
+    settings = Settings(**_root_config(ENTRY_NODE))
 
     assert settings.awgr is not None
-    assert settings.vpn.get_optional(settings.awgr.entry_node) is not None
+    assert settings.vpn.get(settings.awgr.entry_node).container == "c"
 
 
 @pytest.mark.asyncio
 async def test_entry_node_not_checked_when_cascade_disabled():
     """Каскад выключен — нода входа не нужна и не проверяется."""
-    config = _root_config("ghost")
-    config["awgr"] = {**config["awgr"], "enabled": False}
+    config = _root_config("ghost", enabled=False)
 
     assert Settings(**config).awgr is not None

@@ -13,7 +13,7 @@ from bot.app_error.base_error import (
     VPNLimitError,
 )
 from bot.app_error.schema import ErrorDetail
-from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, settings_bot
+from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, VPNNode, settings_bot
 from bot.users.schemas import SVPNConfigOut
 from bot.vpn.schemas import (
     SVPNCheckLimitResponse,
@@ -1437,6 +1437,9 @@ def _cascade_node() -> SimpleNamespace:
     )
 
 
+CASCADE_ENTRY_NODE = "cascade_entry"
+
+
 def _awgr_settings() -> AwgrSettings:
     """Настройки панели с группами выходов по тарифам (как в develop-конфиге)."""
     return AwgrSettings(
@@ -1444,6 +1447,7 @@ def _awgr_settings() -> AwgrSettings:
         enabled=True,
         password="pw",
         client_host="ru.example",
+        entry_node=CASCADE_ENTRY_NODE,
         tier_exits={"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]},
         tier_map={t: "standard" for t in SUBSCRIPTION_TIERS} | {"premium": "premium"},
     )
@@ -1468,6 +1472,22 @@ def _cascade_service(mocker, user_out, *, can_add: bool = True):
     # `spec=` поднимает только атрибуты класса, а `settings` адаптер заводит
     # в `__init__` — без явной привязки сервис читал бы мок без настроек.
     awgr.settings = _awgr_settings()
+
+    # Нода входа дописывается в реестр, а не берётся из стадии: в prod-конфиге
+    # (на нём гоняется CI) каскада нет вовсе, и тест, рассчитывающий на ноду
+    # "ru" из develop-конфига, зеленел бы только локально.
+    mocker.patch.dict(
+        settings_bot.vpn.nodes,
+        {
+            CASCADE_ENTRY_NODE: VPNNode(
+                host="ru.example",
+                username="boris",
+                container="amnezia-awg2",
+                location_prefix="RU",
+                protocol_version="v3",
+            )
+        },
+    )
 
     service = VPNService(adapter=api_adapter, user_adapter=user_adapter, awgr=awgr)
     return service, api_adapter, awgr
