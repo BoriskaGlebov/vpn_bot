@@ -256,9 +256,14 @@ class APIClient:
 
                 return response
 
-            except httpx.ConnectError as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 # Соединение не установилось — запрос гарантированно не ушёл,
-                # повтор безопасен для любого метода.
+                # повтор безопасен для любого метода. `ConnectTimeout` именно
+                # здесь, а не в ветке таймаутов ниже: по классам httpx это
+                # `TimeoutException`, но означает он «не дозвонились», а не
+                # «не дождались ответа». Без этой ветки он попадал в общий
+                # `RequestError` и поднимался БЕЗ единого повтора — секундная
+                # сетевая икота на пути к внешней панели роняла запрос.
                 last_exc = exc
                 logger.warning(
                     "Connection error: {} {} (попытка {}/{}): {}",
@@ -348,6 +353,15 @@ class APIClient:
     async def patch(self, url: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
         """PATCH запрос."""
         response = await self._request("PATCH", url, **kwargs)
+        return await self._parse_json(response), response.status_code
+
+    async def put(self, url: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
+        """PUT запрос.
+
+        Нужен панели AWG-Router: правка клиента, его выхода и срока идёт
+        только через `PUT` — `PATCH` она не принимает вовсе.
+        """
+        response = await self._request("PUT", url, **kwargs)
         return await self._parse_json(response), response.status_code
 
     async def delete(self, url: str, **kwargs: Any) -> tuple[dict[str, Any], int]:

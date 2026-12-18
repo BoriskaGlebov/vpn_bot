@@ -49,6 +49,9 @@ langchain-postgres = "^0.0.17"
 tenacity = "^9.1.4"
 asyncio = "^4.0.0"
 qrcode = {extras = ["pil"], version = "^8.2"}
+# Коды TOTP для входа в панель AWG-Router: 2FA на ней можно оставить
+# включённой, бот присылает код вместе с паролем.
+pyotp = "^2.9.0"
 
 
 

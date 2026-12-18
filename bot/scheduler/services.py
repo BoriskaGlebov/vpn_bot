@@ -22,6 +22,7 @@ from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import ssh_client_factory_for, ssh_lock
 from bot.vpn.utils.amnezia_exceptions import AmneziaError
 from bot.vpn.utils.amnezia_wg import AsyncSSHClientWG
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
 from bot.vpn.utils.panel_protocol import PanelAdapter
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
 from shared.enums.vpn_enum import VPNBackend
@@ -90,6 +91,7 @@ class SchedulerBotService:
         bot: Bot,
         vpn_adapter: VPNAPIAdapter,
         remnawave: RemnawaveAdapter | None = None,
+        awgr: AwgRouterAdapter | None = None,
     ) -> None:
         """Инициализация класса планировщика.
 
@@ -100,11 +102,15 @@ class SchedulerBotService:
             remnawave: Адаптер панели Remnawave. `None`, если интеграция
                 не настроена — удаление Remnawave-конфигов в этом случае
                 пропускается (обрабатывается в отдельной задаче).
+            awgr: Адаптер панели AWG-Router (каскад). `None`, если интеграция
+                не настроена — удаление каскадных конфигов тогда тоже
+                пропускается, запись в БД остаётся.
 
         """
         self.api_adapter = adapter
         self.vpn_adapter = vpn_adapter
         self.remnawave = remnawave
+        self.awgr = awgr
         self.bot = bot
 
     async def _run_check_all(self) -> CheckAllSubscriptionsResponse | None:
@@ -343,27 +349,46 @@ class SchedulerBotService:
             else DeleteStatus.ERROR
         )
 
-    async def _delete_from_remnawave(self, cfg: DeletedVPNConfigSchema) -> DeleteStatus:
-        """Удаляет Remnawave-конфиг на единственной панели по `config_ids`.
-
-        Перебора нод нет — панель одна. Если интеграция выключена
-        (`remnawave=None`) — подтвердить удаление нечем, возвращаем `ERROR`
-        (запись в БД не трогаем).
+    def _panel_for(self, backend: str | None) -> PanelAdapter | None:
+        """Адаптер панели по значению `VPNConfig.backend`.
 
         Args:
-            cfg: Данные remnawave-конфига на удаление.
+            backend: Значение `VPNBackend` из записи конфига.
+
+        Returns
+            PanelAdapter | None: Адаптер либо `None`, если бэкенд не
+                панельный или его интеграция выключена.
+
+        """
+        if backend == VPNBackend.REMNAWAVE:
+            return self.remnawave
+        if backend == VPNBackend.AWGR:
+            return self.awgr
+        return None
+
+    async def _delete_from_panel(self, cfg: DeletedVPNConfigSchema) -> DeleteStatus:
+        """Удаляет панельный конфиг (Remnawave или каскад) по `config_ids`.
+
+        Перебора нод нет — панель одна. Если нужная интеграция выключена,
+        подтвердить удаление нечем, возвращаем `ERROR`: запись в БД не
+        трогаем, иначе доступ продолжил бы жить вне учёта.
+
+        Args:
+            cfg: Данные панельного конфига на удаление.
 
         Returns
             DeleteStatus: `DELETED` — хотя бы один `config_id` удалён;
-                `NOT_FOUND` — удалять нечего (нет `config_ids`) либо
-                пользователь уже отсутствует на панели; `ERROR` — ошибка
-                панели или интеграция выключена.
+                `NOT_FOUND` — удалять нечего (нет `config_ids`) либо клиента
+                на панели уже нет; `ERROR` — ошибка панели или интеграция
+                выключена.
 
         """
-        if self.remnawave is None:
+        adapter = self._panel_for(cfg.backend)
+        if adapter is None:
             logger.error(
-                "Remnawave-конфиг {}, но интеграция выключена — удаление невозможно",
+                "Конфиг {} бэкенда {}, но интеграция выключена — удаление невозможно",
                 cfg.file_name,
+                cfg.backend,
             )
             return DeleteStatus.ERROR
         if not cfg.config_ids:
@@ -372,21 +397,26 @@ class SchedulerBotService:
         statuses: list[DeleteStatus] = []
         for config_id in cfg.config_ids:
             try:
-                found = await self.remnawave.delete_config(config_id=config_id)
+                found = await adapter.delete_config(config_id=config_id)
                 statuses.append(
                     DeleteStatus.DELETED if found else DeleteStatus.NOT_FOUND
                 )
             except PanelError as exc:
                 logger.warning(
-                    "Ошибка удаления Remnawave config_id={}: {}", config_id, exc
+                    "Ошибка удаления config_id={} на панели {}: {}",
+                    config_id,
+                    cfg.backend,
+                    exc,
                 )
                 statuses.append(DeleteStatus.ERROR)
 
         if DeleteStatus.ERROR in statuses:
             return DeleteStatus.ERROR
-        if DeleteStatus.DELETED in statuses:
-            return DeleteStatus.DELETED
-        return DeleteStatus.NOT_FOUND
+        return (
+            DeleteStatus.DELETED
+            if DeleteStatus.DELETED in statuses
+            else DeleteStatus.NOT_FOUND
+        )
 
     async def _trigger_config_deletion(
         self,
@@ -415,13 +445,17 @@ class SchedulerBotService:
             return 0
         count_deleted = 0
         for cfg in configs:
-            if cfg.backend == VPNBackend.REMNAWAVE:
-                rw_status = await self._delete_from_remnawave(cfg)
-                if rw_status in (DeleteStatus.DELETED, DeleteStatus.NOT_FOUND):
+            if cfg.backend in (VPNBackend.REMNAWAVE, VPNBackend.AWGR):
+                panel_status = await self._delete_from_panel(cfg)
+                if panel_status in (DeleteStatus.DELETED, DeleteStatus.NOT_FOUND):
                     await self._delete_from_db(cfg)
                     count_deleted += 1
                 else:
-                    logger.error("Remnawave ошибка → НЕ удаляю из БД {}", cfg.file_name)
+                    logger.error(
+                        "Ошибка панели {} → НЕ удаляю из БД {}",
+                        cfg.backend,
+                        cfg.file_name,
+                    )
                     await self._notify_deletion_failed(cfg)
                 continue
 

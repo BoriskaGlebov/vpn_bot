@@ -8,7 +8,7 @@ from api.vpn.locations import (
     resolve_location,
 )
 from shared.enums.vpn_enum import VPNBackend
-from shared.vpn.locations import NodeDisplay
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE, NodeDisplay
 
 
 def test_resolve_country_known_node_includes_flag(monkeypatch):
@@ -74,6 +74,24 @@ def test_resolve_location_amnezia_known_node_returns_country_with_flag(monkeypat
     )
 
     assert resolve_location(VPNBackend.AMNEZIA, "fr") == "🇫🇷 Франция (Париж)"
+
+
+def test_resolve_location_ru_auto_shows_mode(monkeypatch):
+    """У «RU авто» ноды нет: страну выбирает балансировщик панели — показываем режим."""
+    monkeypatch.setattr(settings_api, "vpn_node_display", {})
+
+    assert resolve_location(VPNBackend.AWGR, RU_AUTO_NODE) == RU_AUTO_LOCATION
+
+
+def test_resolve_location_cascade_node_returns_country(monkeypatch):
+    """Каскадный конфиг кнопки локации — обычная страна ноды, а не режим."""
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"de": NodeDisplay(flag="🇩🇪", country="Германия (Франкфурт)")},
+    )
+
+    assert resolve_location(VPNBackend.AWGR, "de") == "🇩🇪 Германия (Франкфурт)"
 
 
 def test_resolve_location_unknown_backend_and_node_returns_safe_default(monkeypatch):

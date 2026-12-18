@@ -305,61 +305,71 @@ async def test_trigger_config_deletion_ssh_not_found_cleans_up_db(service, mocke
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_disabled_integration_returns_error(service):
+async def test_delete_from_panel_disabled_integration_returns_error(service):
     """remnawave=None -> ERROR, подтвердить удаление на панели нечем."""
     service.remnawave = None
-    cfg = MagicMock(config_ids=["42"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.ERROR
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_empty_config_ids_returns_not_found(service):
+async def test_delete_from_panel_empty_config_ids_returns_not_found(service):
     """config_ids пуст/None -> NOT_FOUND, удалять нечего."""
     service.remnawave = AsyncMock()
-    cfg = MagicMock(config_ids=[], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=[], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.NOT_FOUND
     service.remnawave.delete_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_all_deleted_returns_deleted(service):
+async def test_delete_from_panel_all_deleted_returns_deleted(service):
     """Все delete_config вернули True -> DELETED."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.return_value = True
-    cfg = MagicMock(config_ids=["42", "43"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42", "43"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.DELETED
     assert service.remnawave.delete_config.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_none_found_returns_not_found(service):
+async def test_delete_from_panel_none_found_returns_not_found(service):
     """Все delete_config вернули False -> NOT_FOUND."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.return_value = False
-    cfg = MagicMock(config_ids=["42", "43"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42", "43"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.NOT_FOUND
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_panel_error_returns_error(service):
+async def test_delete_from_panel_panel_error_returns_error(service):
     """delete_config кинул PanelError -> ERROR."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.side_effect = PanelError("boom")
-    cfg = MagicMock(config_ids=["42"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.ERROR
 
@@ -376,7 +386,7 @@ async def test_trigger_config_deletion_remnawave_deleted_cleans_db_skips_ssh(
     )
     mocker.patch.object(
         service,
-        "_delete_from_remnawave",
+        "_delete_from_panel",
         new=AsyncMock(return_value=DeleteStatus.DELETED),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -405,7 +415,7 @@ async def test_trigger_config_deletion_remnawave_error_notifies_skips_db(
     )
     mocker.patch.object(
         service,
-        "_delete_from_remnawave",
+        "_delete_from_panel",
         new=AsyncMock(return_value=DeleteStatus.ERROR),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -602,7 +612,7 @@ async def test_trigger_config_deletion_remnawave_does_not_hold_ssh_lock(
     )
     mocker.patch.object(
         service,
-        "_delete_from_remnawave",
+        "_delete_from_panel",
         new=AsyncMock(side_effect=remember_lock_state),
     )
     mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -632,3 +642,52 @@ async def test_trigger_config_deletion_ssh_branch_still_holds_ssh_lock(service, 
 
     assert lock_states == [True]
     assert not ssh_lock.locked()
+
+
+# --- каскад AWG-Router -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_from_panel_routes_cascade_to_awgr(service):
+    """Каскадный конфиг удаляется на панели AWG-Router, Remnawave не трогаем."""
+    service.remnawave = AsyncMock()
+    service.awgr = AsyncMock()
+    service.awgr.delete_config.return_value = True
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    result = await service._delete_from_panel(cfg)
+
+    assert result == DeleteStatus.DELETED
+    service.awgr.delete_config.assert_awaited_once_with(config_id="PUBKEY")
+    service.remnawave.delete_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_from_panel_cascade_disabled_returns_error(service):
+    """Каскад выключен — удаление не подтверждено, запись в БД не трогаем."""
+    service.awgr = None
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    assert await service._delete_from_panel(cfg) == DeleteStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_cascade_skips_ssh(service, mocker):
+    """Истёкшая подписка: каскадный конфиг чистится через панель, без SSH."""
+    service.awgr = AsyncMock()
+    service.awgr.delete_config.return_value = True
+    mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+    mock_ssh = mocker.patch.object(service, "_delete_from_ssh", new=AsyncMock())
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    count = await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert count == 1
+    mock_delete_db.assert_awaited_once_with(cfg)
+    mock_ssh.assert_not_called()

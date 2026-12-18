@@ -170,6 +170,16 @@ class VPNNode(SettingsCommon):
             текста сообщений и колонки «Страна» в админке. Раньше жило картой
             в коде (`shared/vpn/locations.py`), из-за чего добавление ноды
             требовало правок в трёх местах (#441).
+        cascade_exit (str | None): Выход (exit) этой локации в панели
+            AWG-Router — имя из панели ("GERMANY"), имя её интерфейса
+            ("awgr5") либо внутренний id (`u<hex>`); адаптер приводит любую
+            из форм к id (`AwgRouterAdapter.resolve_exit`). Задан — конфиг
+            локации выдаётся
+            каскадом: клиент заводится на РФ-входе панели, а трафик уходит
+            в эту страну (`outbound = up:<cascade_exit>`). Не задан — прежняя
+            прямая выдача по SSH в контейнер самой ноды. Поле — переключатель
+            на время перехода, после перевода всех локаций уйдёт вместе с
+            прямым путём.
         premium (bool): Нода доступна только премиум-пользователям. Делит
             сконфигурированные ноды на стандартный и премиум наборы —
             добавление новой ноды в конфиг автоматически делает её доступной
@@ -189,6 +199,7 @@ class VPNNode(SettingsCommon):
     location_prefix: str = "FR"
     flag: str = "🏴‍☠️"
     country: str = ""
+    cascade_exit: str | None = None
     premium: bool = False
     proxy: ProxySettings | None = None
 
@@ -431,7 +442,9 @@ class PaymentSettings(SettingsCommon):
 # Продублированы строками, а не импортом enum из `api/`, чтобы не тянуть в
 # `bot/` зависимость на пакет с SQLAlchemy-моделями — bot никогда не
 # импортирует `api/` (общаться с ним можно только через `APIClient`).
-REMNAWAVE_SUBSCRIPTION_TIERS: tuple[str, ...] = (
+# Проверяются обе панели: Remnawave сверяет с ними `tier_map` своих squad'ов,
+# AWG-Router — `tier_map` групп выходов RU auto.
+SUBSCRIPTION_TIERS: tuple[str, ...] = (
     "trial",
     "standard",
     "premium",
@@ -458,7 +471,7 @@ class RemnawaveSettings(SettingsCommon):
         squads (dict[str, list[UUID]]): Наборы squad-идентификаторов панели
             по ключу уровня подписки (например, "standard"/"premium").
         tier_map (dict[str, str]): Соответствие значения `SubscriptionType`
-            (см. `REMNAWAVE_SUBSCRIPTION_TIERS`) ключу в `squads`.
+            (см. `SUBSCRIPTION_TIERS`) ключу в `squads`.
         protocols (list[VPNProtocol]): Протоколы, которые раскатаны на
             серверах панели. Пишутся в `VPNConfig.protocol` при выдаче
             подписки — панель про них не спрашиваем: лишний запрос ради поля,
@@ -501,9 +514,7 @@ class RemnawaveSettings(SettingsCommon):
                 интеграция включена (`enabled=True`), а `token` пуст.
 
         """
-        missing_types = [
-            t for t in REMNAWAVE_SUBSCRIPTION_TIERS if t not in self.tier_map
-        ]
+        missing_types = [t for t in SUBSCRIPTION_TIERS if t not in self.tier_map]
         if missing_types:
             raise ValueError(
                 f"remnawave.tier_map не содержит типы подписок: {missing_types}"
@@ -526,6 +537,145 @@ class RemnawaveSettings(SettingsCommon):
             raise ValueError(
                 "remnawave.token не может быть пустым при remnawave.enabled=true"
             )
+
+        return self
+
+
+class AwgrSettings(SettingsCommon):
+    """Настройки интеграции с панелью AWG-Router (каскад).
+
+    Панель стоит на РФ-входе и маршрутизирует трафик клиента на выход
+    нужной страны. В отличие от Remnawave, постоянного токена у неё нет:
+    авторизация — пароль (плюс код TOTP, если он включён на панели) в обмен
+    на cookie-сессию со сроком жизни 4 часа, поэтому адаптер переавторизуется
+    на лету.
+
+    Attributes
+        api_url (str): Хост панели.
+        api_port (int): Порт панели.
+        api_scheme (str): Схема запросов к панели ("http"/"https").
+        base_path (str): Секретный префикс пути панели — значение
+            `PANEL_BASE_PATH` в её собственном окружении. Пустой, если
+            префикс не задан. Под ним живут ВСЕ адреса панели, включая
+            `/api/login`.
+        password (SecretStr): Пароль панели. По умолчанию пуст — обязателен
+            только при `enabled=True`.
+        totp_secret (SecretStr): base32-секрет TOTP панели. Пуст, если
+            двухфакторная проверка на панели выключена; задан — адаптер
+            присылает код вместе с паролем, и 2FA можно не отключать ради
+            бота.
+        client_host (str): Адрес, который панель подставит клиентам в
+            `Endpoint` их конфигов — домен РФ-входа, а не IP: при смене IP
+            сервера выданные конфиги продолжают работать. Пустой — панель
+            ставит свой адрес (по умолчанию её внешний IP). Значение обязано
+            быть среди адресов панели («Сервер» → адрес для клиентов либо
+            дополнительные адреса), иначе она отклонит создание клиента —
+            сверка идёт на старте бота.
+        entry_node (str): Ключ ноды в `[vpn.nodes]`, на которой стоит панель
+            (РФ-вход). Нужен, чтобы знать её `protocol_version` для
+            `VPNConfig.protocol` и показывать локацию входа в сообщениях.
+        tier_exits (dict[str, list[str]]): Наборы выходов панели по ключу
+            уровня подписки — группа балансировки кнопки «RU авто». Выход
+            указывается как `cascade_exit`: именем из панели, именем её
+            интерфейса либо внутренним id. Пусто — кнопки «RU авто» нет.
+        tier_map (dict[str, str]): Соответствие значения `SubscriptionType`
+            (см. `SUBSCRIPTION_TIERS`) ключу в `tier_exits`.
+        timeout (float): Таймаут чтения/записи запроса к панели. Заметно
+            больше дефолта `APIClient` (5 с): на создании и удалении клиента
+            панель переписывает конфиг сервера и синхронизирует интерфейс,
+            а на чтение состояния собирает статистику по всем клиентам.
+        connect_timeout (float): Таймаут установки соединения. Дефолтные 2 с
+            рассчитаны на `api/` в той же docker-сети; до панели запрос идёт
+            через интернет с TLS-рукопожатием, и 2 с там upstream-икота
+            превращает в отказ.
+        enabled (bool): Интеграция включена. При `False` (или отсутствии
+            секции `[awgr]` в конфиге — тогда `Settings.awgr` равен `None`)
+            бот стартует без каскада, кнопки локаций работают прямым путём.
+
+    """
+
+    api_url: str
+    api_port: int = 443
+    api_scheme: str = "https"
+    base_path: str = ""
+    client_host: str = ""
+    password: SecretStr = SecretStr("")
+    totp_secret: SecretStr = SecretStr("")
+    entry_node: str = "ru"
+    tier_exits: dict[str, list[str]] = {}
+    tier_map: dict[str, str] = {}
+    timeout: float = 20.0
+    connect_timeout: float = 5.0
+    enabled: bool = False
+
+    model_config = SettingsConfigDict(env_prefix="AWGR_")
+
+    @property
+    def prefix(self) -> str:
+        """Префикс пути панели без завершающего слеша ("" либо "/<path>")."""
+        path = self.base_path.strip("/")
+        return f"/{path}" if path else ""
+
+    @property
+    def ru_auto_enabled(self) -> bool:
+        """Кнопка «RU авто» настроена: панель включена и группы выходов заданы."""
+        return self.enabled and bool(self.tier_exits)
+
+    def exits_for_tier(self, tier: str) -> list[str]:
+        """Выходы группы балансировки для уровня подписки.
+
+        Args:
+            tier: Значение `SubscriptionType` либо "admin".
+
+        Returns
+            list[str]: Ссылки на выходы панели. Пустой список, если уровень
+                не замаплен — вызывающий код обязан счесть это отказом, а не
+                «балансировать по всем выходам»: пустая группа у панели
+                означала бы правило без выходов.
+
+        """
+        return list(self.tier_exits.get(self.tier_map.get(tier, ""), ()))
+
+    @model_validator(mode="after")
+    def _validate_credentials(self) -> "AwgrSettings":
+        """Требует пароль при включённой интеграции и согласованность тиров.
+
+        Returns
+            AwgrSettings: Валидированный экземпляр.
+
+        Raises
+            ValueError: Если `enabled=True`, а `password` пуст — без него
+                адаптер не получит сессию, и каждая выдача конфига падала бы
+                ошибкой авторизации уже в рантайме. Либо если заданы
+                `tier_exits`, но `tier_map` их не покрывает: тогда часть
+                пользователей жала бы кнопку «RU авто» и получала отказ.
+
+        """
+        if self.enabled and not self.password.get_secret_value():
+            raise ValueError("awgr.password не может быть пустым при awgr.enabled=true")
+
+        if not self.tier_exits:
+            # RU auto не настроен — кнопки нет, проверять нечего.
+            return self
+
+        missing_types = [t for t in SUBSCRIPTION_TIERS if t not in self.tier_map]
+        if missing_types:
+            raise ValueError(
+                f"awgr.tier_map не содержит типы подписок: {missing_types}"
+            )
+
+        unknown_keys = sorted(
+            {v for v in self.tier_map.values() if v not in self.tier_exits}
+        )
+        if unknown_keys:
+            raise ValueError(
+                f"awgr.tier_map ссылается на отсутствующие в tier_exits "
+                f"ключи: {unknown_keys}"
+            )
+
+        empty_groups = [key for key, ids in self.tier_exits.items() if not ids]
+        if empty_groups:
+            raise ValueError(f"awgr.tier_exits содержит пустые списки: {empty_groups}")
 
         return self
 
@@ -555,6 +705,10 @@ class Settings(SettingsCommon):
         remnawave (RemnawaveSettings | None): Настройки интеграции с панелью
             Remnawave. `None`, если секции `[remnawave]` нет в конфиге —
             бот стартует без Remnawave.
+
+        awgr (AwgrSettings | None): Настройки панели AWG-Router (каскад).
+            `None`, если секции `[awgr]` нет в конфиге — бот стартует без
+            каскада.
 
         pricing (PricingSettings): Настройки тарифов и цен.
 
@@ -587,6 +741,8 @@ class Settings(SettingsCommon):
     vpn: VPNRegistry = Field(default_factory=VPNRegistry)
 
     remnawave: RemnawaveSettings | None = None
+
+    awgr: AwgrSettings | None = None
 
     pricing: PricingSettings = Field(default_factory=PricingSettings)
 

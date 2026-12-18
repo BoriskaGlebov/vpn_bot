@@ -105,6 +105,29 @@ def test_location_property_remnawave_without_node_returns_all_locations():
     assert config.location == REMNAWAVE_LOCATION
 
 
+def test_location_property_cascade_shows_country_of_exit(monkeypatch):
+    """У каскадного конфига нода есть — показываем страну её выхода, не «все локации».
+
+    Подписка Remnawave покрывает сразу несколько стран, а каскадный конфиг
+    выдан на конкретную локацию (`node_name`), и в админке должна стоять она.
+    """
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"de": NodeDisplay(flag="🇩🇪", country="Германия (Франкфурт)")},
+    )
+    config = make_config(backend=VPNBackend.AWGR, node_name="de")
+
+    assert config.location == "🇩🇪 Германия (Франкфурт)"
+
+
+def test_format_backend_cascade_has_its_own_badge():
+    """Каскад отличим от прямой AmneziaWG в списке конфигов."""
+    markup = str(format_backend(make_config(backend=VPNBackend.AWGR), "backend"))
+
+    assert "каскад" in markup
+
+
 def test_format_node_name_missing_value():
     assert format_node_name(make_config(node_name=None), "node_name") == "—"
 

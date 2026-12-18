@@ -10,11 +10,16 @@ class VPNBackend(StrEnum):
     Attributes
         AMNEZIA: WireGuard/AmneziaWG, управление через SSH.
         REMNAWAVE: Remnawave, управление через панель Remnawave.
+        AWGR: AmneziaWG через каскад — клиент подключается к РФ-входу, а
+            панель AWG-Router уводит его трафик на выход нужной страны.
+            Управление через HTTP API панели, единица доступа — её клиент
+            (публичный ключ WireGuard).
 
     """
 
     AMNEZIA = "amnezia"
     REMNAWAVE = "remnawave"
+    AWGR = "awgr"
 
 
 class VPNProtocol(StrEnum):

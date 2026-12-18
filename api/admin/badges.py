@@ -40,11 +40,13 @@ VPN_CONFIG_STATUS_LABELS = {
 VPN_BACKEND_BADGE_COLORS = {
     "amnezia": "teal",
     "remnawave": "purple",
+    "awgr": "indigo",
 }
 
 VPN_BACKEND_LABELS = {
     "amnezia": "AmneziaWG",
     "remnawave": "Remnawave",
+    "awgr": "AmneziaWG (каскад)",
 }
 
 # protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py); у подписки

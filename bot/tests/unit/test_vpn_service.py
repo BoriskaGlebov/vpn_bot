@@ -13,14 +13,18 @@ from bot.app_error.base_error import (
     VPNLimitError,
 )
 from bot.app_error.schema import ErrorDetail
-from bot.core.config import settings_bot
+from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, settings_bot
 from bot.users.schemas import SVPNConfigOut
 from bot.vpn.schemas import (
     SVPNCheckLimitResponse,
 )
 from bot.vpn.services import VPNService
 from bot.vpn.utils.amnezia_exceptions import AmneziaSSHError
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exceptions import AwgrClientNotFoundError
+from bot.vpn.utils.awgr.schemas import AwgrClientConfig
 from shared.enums.vpn_enum import VPNBackend, VPNProtocol
+from shared.vpn.locations import RU_AUTO_NODE
 
 pytestmark = pytest.mark.vpn
 
@@ -1012,7 +1016,7 @@ async def test_sync_remnawave_tier_defaults_type_to_standard(mocker):
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_dated_end_extends_config(mocker):
+async def test_extend_user_panel_subscriptions_dated_end_extends_config(mocker):
     """Активная подписка с датой окончания в будущем -> extend_config вызван с этим end."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1030,7 +1034,7 @@ async def test_extend_user_remnawave_subscription_dated_end_extends_config(mocke
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == ["42"]
     remnawave.extend_config.assert_awaited_once_with(["42"], end)
@@ -1038,7 +1042,7 @@ async def test_extend_user_remnawave_subscription_dated_end_extends_config(mocke
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_unlimited_sets_unlimited(mocker):
+async def test_extend_user_panel_subscriptions_unlimited_sets_unlimited(mocker):
     """Бессрочная подписка (end_date=None) -> set_unlimited_config, extend_config не вызывается."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1055,7 +1059,7 @@ async def test_extend_user_remnawave_subscription_unlimited_sets_unlimited(mocke
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == ["42"]
     remnawave.set_unlimited_config.assert_awaited_once_with(["42"])
@@ -1063,7 +1067,7 @@ async def test_extend_user_remnawave_subscription_unlimited_sets_unlimited(mocke
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_disabled_integration_is_noop(mocker):
+async def test_extend_user_panel_subscriptions_disabled_integration_is_noop(mocker):
     """remnawave=None у сервиса -> [], без обращений к панели."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1078,13 +1082,13 @@ async def test_extend_user_remnawave_subscription_disabled_integration_is_noop(m
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == []
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_no_active_subscription_is_noop(
+async def test_extend_user_panel_subscriptions_no_active_subscription_is_noop(
     mocker,
 ):
     """current_subscription=None или is_active=False -> [], без вызовов панели."""
@@ -1108,14 +1112,14 @@ async def test_extend_user_remnawave_subscription_no_active_subscription_is_noop
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
     ]
 
-    assert await service.extend_user_remnawave_subscription(user=user_no_sub) == []
-    assert await service.extend_user_remnawave_subscription(user=user_inactive) == []
+    assert await service.extend_user_panel_subscriptions(user=user_no_sub) == []
+    assert await service.extend_user_panel_subscriptions(user=user_inactive) == []
     remnawave.extend_config.assert_not_awaited()
     remnawave.set_unlimited_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_expired_end_date_is_noop(mocker):
+async def test_extend_user_panel_subscriptions_expired_end_date_is_noop(mocker):
     """end_date уже в прошлом -> [], без вызовов панели (подписка фактически истекла)."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1132,7 +1136,7 @@ async def test_extend_user_remnawave_subscription_expired_end_date_is_noop(mocke
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["42"]),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == []
     remnawave.extend_config.assert_not_awaited()
@@ -1140,7 +1144,7 @@ async def test_extend_user_remnawave_subscription_expired_end_date_is_noop(mocke
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_noop(
+async def test_extend_user_panel_subscriptions_only_non_remnawave_configs_is_noop(
     mocker,
 ):
     """Только amnezia-конфиги -> [], без вызовов панели Remnawave."""
@@ -1160,7 +1164,7 @@ async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_
         mocker.Mock(backend=VPNBackend.AMNEZIA, config_ids=None),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == []
     remnawave.extend_config.assert_not_awaited()
@@ -1168,7 +1172,7 @@ async def test_extend_user_remnawave_subscription_only_non_remnawave_configs_is_
 
 
 @pytest.mark.asyncio
-async def test_extend_user_remnawave_subscription_multiple_configs_merge_ids(mocker):
+async def test_extend_user_panel_subscriptions_multiple_configs_merge_ids(mocker):
     """Несколько remnawave-конфигов -> их config_ids склеены в один список на вызов."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1187,14 +1191,14 @@ async def test_extend_user_remnawave_subscription_multiple_configs_merge_ids(moc
         mocker.Mock(backend=VPNBackend.REMNAWAVE, config_ids=["44"]),
     ]
 
-    result = await service.extend_user_remnawave_subscription(user=user)
+    result = await service.extend_user_panel_subscriptions(user=user)
 
     assert result == ["42", "43", "44"]
     remnawave.extend_config.assert_awaited_once_with(["42", "43", "44"], end)
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_all_deleted_returns_true(mocker):
+async def test_delete_from_panel_all_deleted_returns_true(mocker):
     """Все config_ids удалены на панели -> True, delete_config вызван на каждый id."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1212,7 +1216,7 @@ async def test_delete_from_remnawave_all_deleted_returns_true(mocker):
         created_at=datetime(2026, 1, 1),
     )
 
-    result = await service._delete_from_remnawave(config)
+    result = await service._delete_from_panel(config)
 
     assert result is True
     remnawave.delete_config.assert_any_await(config_id="42")
@@ -1221,7 +1225,7 @@ async def test_delete_from_remnawave_all_deleted_returns_true(mocker):
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_none_found_returns_false(mocker):
+async def test_delete_from_panel_none_found_returns_false(mocker):
     """Все config_ids вернули False (уже нет на панели) -> False."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1239,13 +1243,13 @@ async def test_delete_from_remnawave_none_found_returns_false(mocker):
         created_at=datetime(2026, 1, 1),
     )
 
-    result = await service._delete_from_remnawave(config)
+    result = await service._delete_from_panel(config)
 
     assert result is False
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_disabled_integration_raises(mocker):
+async def test_delete_from_panel_disabled_integration_raises(mocker):
     """remnawave=None -> VPNConfigDeletionFailedError (удаление не подтверждено)."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1262,11 +1266,11 @@ async def test_delete_from_remnawave_disabled_integration_raises(mocker):
     )
 
     with pytest.raises(VPNConfigDeletionFailedError):
-        await service._delete_from_remnawave(config)
+        await service._delete_from_panel(config)
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_one_panel_error_rest_not_deleted_raises(mocker):
+async def test_delete_from_panel_one_panel_error_rest_not_deleted_raises(mocker):
     """Один delete_config кинул PanelError, остальные не удалили -> VPNConfigDeletionFailedError."""
     api_adapter = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
@@ -1285,11 +1289,11 @@ async def test_delete_from_remnawave_one_panel_error_rest_not_deleted_raises(moc
     )
 
     with pytest.raises(VPNConfigDeletionFailedError):
-        await service._delete_from_remnawave(config)
+        await service._delete_from_panel(config)
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_one_deleted_other_panel_error_returns_true(
+async def test_delete_from_panel_one_deleted_other_panel_error_returns_true(
     mocker,
 ):
     """Один удалён (True), другой кинул PanelError -> True, ошибка не поднимается."""
@@ -1309,7 +1313,7 @@ async def test_delete_from_remnawave_one_deleted_other_panel_error_returns_true(
         created_at=datetime(2026, 1, 1),
     )
 
-    result = await service._delete_from_remnawave(config)
+    result = await service._delete_from_panel(config)
 
     assert result is True
 
@@ -1415,3 +1419,376 @@ async def test_sync_remnawave_tier_admin_uses_admin_tier(mocker, monkeypatch):
     await service.sync_remnawave_tier(user=user)
 
     remnawave.set_tier.assert_awaited_once_with("42", "admin")
+
+
+# --- каскадная выдача локации через панель AWG-Router ----------------------
+
+
+def _cascade_node() -> SimpleNamespace:
+    """Нода-локация, выдача которой идёт каскадом."""
+    return SimpleNamespace(
+        host="vps01.example",
+        username="boris01",
+        container="amnezia-awg2",
+        use_local=False,
+        location_prefix="DE",
+        protocol_version="v3",
+        cascade_exit="GERMANY",
+    )
+
+
+def _cascade_service(mocker, user_out, *, can_add: bool = True):
+    """VPNService с замоканной панелью каскада и подписанным пользователем."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    awgr = mocker.AsyncMock(spec=AwgRouterAdapter)
+
+    api_adapter.check_limit.return_value = SVPNCheckLimitResponse(
+        can_add=can_add, limit=5, current=1
+    )
+    user_adapter.register.return_value = (user_out, True)
+    awgr.resolve_exit.return_value = "u874162"
+    awgr.add_new_config.return_value = "PUBKEY"
+    awgr.fetch_config.return_value = AwgrClientConfig(
+        conf="[Interface]\nAddress = 10.8.0.2/32", link="vpn://abc", name="x"
+    )
+
+    service = VPNService(adapter=api_adapter, user_adapter=user_adapter, awgr=awgr)
+    return service, api_adapter, awgr
+
+
+@pytest.mark.asyncio
+async def test_generate_cascade_config_success(mocker, user_out, tmp_path):
+    """Выдача: клиент на панели с нужным выходом и сроком, конфиг в БД."""
+    service, api_adapter, awgr = _cascade_service(mocker, user_out)
+    mocker.patch(
+        "bot.vpn.services.write_bundle",
+        new=mocker.AsyncMock(
+            return_value=(
+                tmp_path / "WGDEabc.conf",
+                tmp_path / "VPNDEabc.vpn",
+                tmp_path / "QRDEabc.png",
+            )
+        ),
+    )
+    tg_user = SimpleNamespace(
+        id=123456, username="test_user", first_name="J", last_name="D"
+    )
+
+    conf, vpn, qr, pub_key = await service.generate_cascade_config(
+        tg_user=tg_user, server_info=_cascade_node(), node_name="de"
+    )
+
+    assert (conf.name, vpn.name, qr.name) == (
+        "WGDEabc.conf",
+        "VPNDEabc.vpn",
+        "QRDEabc.png",
+    )
+    assert pub_key == "PUBKEY"
+    awgr.resolve_exit.assert_awaited_once_with("GERMANY")
+    assert awgr.add_new_config.await_args.kwargs["exit_id"] == "u874162"
+
+    saved = api_adapter.add_config.await_args.kwargs
+    assert saved["backend"] == VPNBackend.AWGR
+    assert saved["node_name"] == "de"
+    assert saved["pub_key"] == "PUBKEY"
+    assert saved["config_ids"] == ["PUBKEY"]
+
+
+@pytest.mark.asyncio
+async def test_generate_cascade_config_requires_subscription(mocker, user_out):
+    """Без действующей подписки каскад не выдаётся — клиент на панели не заводится."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    user_out.current_subscription.is_active = False
+
+    with pytest.raises(SubscriptionNotFoundError):
+        await service.generate_cascade_config(
+            tg_user=SimpleNamespace(
+                id=123456, username="u", first_name="J", last_name="D"
+            ),
+            server_info=_cascade_node(),
+            node_name="de",
+        )
+
+    awgr.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_cascade_config_enforces_slot_limit(mocker, user_out):
+    """Лимит слотов тарифа действует и на каскад."""
+    service, _, awgr = _cascade_service(mocker, user_out, can_add=False)
+
+    with pytest.raises(VPNLimitError):
+        await service.generate_cascade_config(
+            tg_user=SimpleNamespace(
+                id=123456, username="u", first_name="J", last_name="D"
+            ),
+            server_info=_cascade_node(),
+            node_name="de",
+        )
+
+    awgr.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_cascade_config_rolls_back_on_db_error(
+    mocker, user_out, tmp_path
+):
+    """Конфиг не записался в БД — клиент на панели удаляется, доступ не повисает."""
+    service, api_adapter, awgr = _cascade_service(mocker, user_out)
+    mocker.patch(
+        "bot.vpn.services.write_bundle",
+        new=mocker.AsyncMock(
+            return_value=(tmp_path / "a.conf", tmp_path / "a.vpn", tmp_path / "a.png")
+        ),
+    )
+    api_adapter.add_config.side_effect = APIClientError(
+        ErrorDetail(code="db", message="нет связи")
+    )
+
+    with pytest.raises(APIClientError):
+        await service.generate_cascade_config(
+            tg_user=SimpleNamespace(
+                id=123456, username="u", first_name="J", last_name="D"
+            ),
+            server_info=_cascade_node(),
+            node_name="de",
+        )
+
+    awgr.delete_config.assert_awaited_once_with("PUBKEY")
+
+
+@pytest.mark.asyncio
+async def test_generate_cascade_config_without_integration_raises(mocker, user_out):
+    """Панель выключена — честный отказ, а не падение где-то внутри."""
+    api_adapter = mocker.AsyncMock()
+    user_adapter = mocker.AsyncMock()
+    service = VPNService(adapter=api_adapter, user_adapter=user_adapter, awgr=None)
+
+    with pytest.raises(AppError):
+        await service.generate_cascade_config(
+            tg_user=SimpleNamespace(id=1, username="u", first_name="J", last_name="D"),
+            server_info=_cascade_node(),
+            node_name="de",
+        )
+
+
+# --- RU авто: группа выходов по тарифу --------------------------------------
+
+
+def _awgr_settings() -> AwgrSettings:
+    """Настройки панели с группами выходов по тарифам (как в develop-конфиге)."""
+    return AwgrSettings(
+        api_url="panel.example",
+        enabled=True,
+        password="pw",
+        client_host="ru.example",
+        tier_exits={"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]},
+        tier_map={t: "standard" for t in SUBSCRIPTION_TIERS} | {"premium": "premium"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_ru_auto_config_uses_tier_group(mocker, user_out, tmp_path):
+    """Выдача «RU авто»: группа выходов тарифа, `node_name` без страны."""
+    service, api_adapter, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
+    mocker.patch(
+        "bot.vpn.services.write_bundle",
+        new=mocker.AsyncMock(
+            return_value=(tmp_path / "a.conf", tmp_path / "a.vpn", tmp_path / "a.png")
+        ),
+    )
+    user_out.current_subscription.type = "premium"
+
+    _, _, _, pub_key = await service.generate_ru_auto_config(
+        tg_user=SimpleNamespace(id=1, username="u", first_name="J", last_name="D")
+    )
+
+    assert pub_key == "PUBKEY"
+    assert awgr.add_new_config.await_args.kwargs["balance"] == ["u_de", "u_sof"]
+    assert awgr.add_new_config.await_args.kwargs["exit_id"] is None
+    assert api_adapter.add_config.await_args.kwargs["node_name"] == RU_AUTO_NODE
+
+
+@pytest.mark.asyncio
+async def test_generate_ru_auto_config_without_tier_group_raises(mocker, user_out):
+    """Тариф без группы выходов — отказ, а не клиент «как у всех» мимо тарифа."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    # Уровень `admin` в `tier_map` этой панели не замаплен: валидатор требует
+    # только типы подписок, а админам `_remnawave_tier` отдаёт именно его.
+    mocker.patch.object(settings_bot.core, "admin_ids", {user_out.telegram_id})
+
+    with pytest.raises(AppError):
+        await service.generate_ru_auto_config(
+            tg_user=SimpleNamespace(id=1, username="u", first_name="J", last_name="D")
+        )
+
+    awgr.add_new_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_rewrites_only_ru_auto_configs(mocker, user_out):
+    """Смена тарифа переписывает группу у «RU авто», не трогая кнопки локаций."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
+    user_out.current_subscription.type = "premium"
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="ru",
+            pub_key="RU_AUTO_KEY",
+            node_name=RU_AUTO_NODE,
+            backend=VPNBackend.AWGR,
+            config_ids=["RU_AUTO_KEY"],
+            created_at=datetime.now(),
+        ),
+        SVPNConfigOut(
+            id=2,
+            file_name="de",
+            pub_key="DE_KEY",
+            node_name="de",
+            backend=VPNBackend.AWGR,
+            config_ids=["DE_KEY"],
+            created_at=datetime.now(),
+        ),
+    ]
+
+    await service.sync_awgr_tier(user=user_out)
+
+    awgr.set_balance_group.assert_awaited_once_with(
+        "RU_AUTO_KEY", ["u_de", "u_sof"], note=f"tg_id={user_out.telegram_id}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_skips_missing_panel_client(mocker, user_out):
+    """Клиента на панели уже нет — оплата не падает из-за «призрака» в БД."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
+    awgr.resolve_exit.return_value = "u_de"
+    awgr.set_balance_group.side_effect = AwgrClientNotFoundError(public_key="GHOST")
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="ru",
+            pub_key="GHOST",
+            node_name=RU_AUTO_NODE,
+            backend=VPNBackend.AWGR,
+            config_ids=["GHOST"],
+            created_at=datetime.now(),
+        )
+    ]
+
+    await service.sync_awgr_tier(user=user_out)
+
+
+@pytest.mark.asyncio
+async def test_sync_awgr_tier_noop_without_integration(mocker, user_out):
+    """Панель выключена — синхронизация молча пропускается."""
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=None
+    )
+
+    await service.sync_awgr_tier(user=user_out)
+
+
+@pytest.mark.asyncio
+async def test_cascade_exit_for_returns_none_without_integration(mocker, user_out):
+    """Без включённой панели локация с `cascade_exit` идёт прямым путём."""
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=None
+    )
+
+    assert service.cascade_exit_for(_cascade_node()) is None
+
+
+@pytest.mark.asyncio
+async def test_revoke_cascade_config_deletes_panel_client(mocker, user_out):
+    """Отзыв доступа каскадного конфига идёт на панель, а не по SSH на ноды."""
+    service, _, awgr = _cascade_service(mocker, user_out)
+    awgr.delete_config.return_value = True
+    config = SVPNConfigOut(
+        id=1,
+        file_name="WGDEabc.conf / VPNDEabc.vpn / QRDEabc.png",
+        pub_key="PUBKEY",
+        node_name="de",
+        backend=VPNBackend.AWGR,
+        config_ids=["PUBKEY"],
+        created_at=datetime.now(),
+    )
+    ssh_delete = mocker.patch.object(service, "_delete_from_ssh_nodes")
+
+    assert await service.revoke_config_access(config) is True
+    awgr.delete_config.assert_awaited_once_with(config_id="PUBKEY")
+    ssh_delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_extend_panel_subscriptions_covers_both_panels(mocker, user_out):
+    """Оплата продлевает сроки и на Remnawave, и на каскаде — каждому своё."""
+    remnawave = mocker.AsyncMock()
+    remnawave.extend_config.return_value = ["42"]
+    awgr = mocker.AsyncMock(spec=AwgRouterAdapter)
+    awgr.extend_config.return_value = ["PUBKEY"]
+    service = VPNService(
+        adapter=mocker.AsyncMock(),
+        user_adapter=mocker.AsyncMock(),
+        remnawave=remnawave,
+        awgr=awgr,
+    )
+    user_out.current_subscription.end_date = datetime.now() + timedelta(days=30)
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="rw",
+            pub_key="url",
+            backend=VPNBackend.REMNAWAVE,
+            config_ids=["42"],
+            created_at=datetime.now(),
+        ),
+        SVPNConfigOut(
+            id=2,
+            file_name="WGDEabc.conf",
+            pub_key="PUBKEY",
+            node_name="de",
+            backend=VPNBackend.AWGR,
+            config_ids=["PUBKEY"],
+            created_at=datetime.now(),
+        ),
+    ]
+
+    updated = await service.extend_user_panel_subscriptions(user_out)
+
+    assert sorted(updated) == ["42", "PUBKEY"]
+    remnawave.extend_config.assert_awaited_once()
+    awgr.extend_config.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_extend_panel_subscriptions_unlimited_clears_dates(mocker, user_out):
+    """Бессрочная подписка — срок снимается, а не продлевается."""
+    awgr = mocker.AsyncMock(spec=AwgRouterAdapter)
+    awgr.set_unlimited_config.return_value = ["PUBKEY"]
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=awgr
+    )
+    user_out.current_subscription.end_date = None
+    user_out.vpn_configs = [
+        SVPNConfigOut(
+            id=1,
+            file_name="WGDEabc.conf",
+            pub_key="PUBKEY",
+            node_name="de",
+            backend=VPNBackend.AWGR,
+            config_ids=["PUBKEY"],
+            created_at=datetime.now(),
+        )
+    ]
+
+    assert await service.extend_user_panel_subscriptions(user_out) == ["PUBKEY"]
+    awgr.set_unlimited_config.assert_awaited_once_with(["PUBKEY"])
+    awgr.extend_config.assert_not_awaited()
