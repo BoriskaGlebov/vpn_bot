@@ -86,7 +86,7 @@ url = "vpn_bot"
 # ── 🇩🇪  DE — Германия │ vps01 │ dev (бот) ────────────────────────────────
 # Сервер, на котором крутится бот — для него доступно локальное подключение
 [vpn.nodes.de]
-host = "vps01.boris-guard.pro"
+host = "vps01-awg.boris-guard.pro"
 username = "boris01"
 #container_old    = "amnezia-awg"
 container = "amnezia-awg2"
