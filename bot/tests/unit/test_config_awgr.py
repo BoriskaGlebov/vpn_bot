@@ -1,7 +1,13 @@
 import pytest
 from pydantic import ValidationError
 
-from bot.core.config import SUBSCRIPTION_TIERS, AwgrSettings, VPNNode
+from bot.core.config import (
+    SUBSCRIPTION_TIERS,
+    AwgrSettings,
+    Settings,
+    VPNNode,
+    toml_loader,
+)
 
 pytestmark = pytest.mark.vpn
 
@@ -104,3 +110,54 @@ async def test_empty_tier_group_rejected():
             tier_exits={"standard": []},
             tier_map=TIER_MAP,
         )
+
+
+# --- нода входа каскада -----------------------------------------------------
+
+
+def _root_config(entry_node: str) -> dict:
+    """Реальный конфиг стадии с подменённой нодой входа каскада.
+
+    Собирается из `toml_loader`, а не из минимального словаря: `Settings`
+    требует все секции целиком, и ручная заглушка проверяла бы заглушку.
+    """
+    return {
+        **toml_loader,
+        "awgr": {
+            **toml_loader["awgr"],
+            "enabled": True,
+            "password": "pw",
+            "entry_node": entry_node,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_entry_node_must_exist_in_vpn_nodes():
+    """Опечатка в `entry_node` роняет старт, а не портит выданный `.vpn`.
+
+    Нода входа — источник имени контейнера и версии протокола каскадного
+    конфига. Без проверки её отсутствие давало молчаливый фолбэк на литерал
+    в коде, то есть пользователь получал рабочий с виду файл с чужим
+    контейнером.
+    """
+    with pytest.raises(ValidationError, match="entry_node"):
+        Settings(**_root_config("ghost"))
+
+
+@pytest.mark.asyncio
+async def test_existing_entry_node_passes():
+    """Нода входа на месте — конфигурация валидна."""
+    settings = Settings(**_root_config("ru"))
+
+    assert settings.awgr is not None
+    assert settings.vpn.get_optional(settings.awgr.entry_node) is not None
+
+
+@pytest.mark.asyncio
+async def test_entry_node_not_checked_when_cascade_disabled():
+    """Каскад выключен — нода входа не нужна и не проверяется."""
+    config = _root_config("ghost")
+    config["awgr"] = {**config["awgr"], "enabled": False}
+
+    assert Settings(**config).awgr is not None

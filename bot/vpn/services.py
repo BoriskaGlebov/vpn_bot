@@ -17,7 +17,7 @@ from bot.app_error.base_error import (
     VPNConfigDeletionFailedError,
     VPNLimitError,
 )
-from bot.core.config import VPNNode, settings_bot
+from bot.core.config import AwgrSettings, VPNNode, settings_bot
 from bot.users.adapter import UsersAPIAdapter
 from bot.users.schemas import SSubscriptionOut, SUser, SUserOut, SVPNConfigOut
 from bot.vpn.adapter import VPNAPIAdapter
@@ -111,7 +111,10 @@ class VPNService:
         api_adapter: Адаптер для работы с VPN API.
         user_adapter: Адаптер для работы с пользователями.
         remnawave: Адаптер панели Remnawave.
-        awgr: Адаптер панели AWG-Router (каскадная выдача локаций).
+        awgr: Адаптер панели AWG-Router (каскадная выдача локаций). Несёт в
+            себе и секцию `[awgr]` (`awgr.settings`), поэтому «каскад
+            настроен» — это одна проверка `self.awgr is None`, а не две
+            независимые.
 
     """
 
@@ -442,6 +445,7 @@ class VPNService:
 
         exit_id = await self.awgr.resolve_exit(exit_ref)
         return await self._issue_awgr_config(
+            awgr=self.awgr,
             user=user,
             end=end,
             node_name=node_name,
@@ -480,8 +484,7 @@ class VPNService:
                 отката на панели).
 
         """
-        awgr_settings = settings_bot.awgr
-        if self.awgr is None or awgr_settings is None:
+        if self.awgr is None:
             raise AppError("RU авто недоступен: интеграция с панелью выключена")
 
         logger.info("Генерация конфига RU авто tg_id={}", tg_user.id)
@@ -490,7 +493,7 @@ class VPNService:
         end = subscription_end_aware(sub)
 
         tier = self._remnawave_tier(user.telegram_id, sub)
-        refs = awgr_settings.exits_for_tier(tier)
+        refs = self.awgr.settings.exits_for_tier(tier)
         if not refs:
             raise AppError(
                 f"RU авто не настроен для тарифа {tier}: "
@@ -499,16 +502,18 @@ class VPNService:
         balance = [await self.awgr.resolve_exit(ref) for ref in refs]
 
         return await self._issue_awgr_config(
+            awgr=self.awgr,
             user=user,
             end=end,
             node_name=RU_AUTO_NODE,
-            location_prefix=self._entry_prefix(),
+            location_prefix=self._entry_node(self.awgr.settings).location_prefix,
             balance=balance,
         )
 
     async def _issue_awgr_config(
         self,
         *,
+        awgr: AwgRouterAdapter,
         user: SUserOut,
         end: datetime | None,
         node_name: str,
@@ -523,6 +528,9 @@ class VPNService:
         задаётся клиенту на панели.
 
         Args:
+            awgr: Адаптер панели. Передаётся параметром, а не берётся из
+                `self.awgr`: обе точки входа уже убедились, что каскад
+                настроен, и повторная проверка была бы недостижимой веткой.
             user: Пользователь с уже проверенными подпиской и лимитом слотов.
             end: Момент окончания доступа; `None` — бессрочно.
             node_name: Значение `VPNConfig.node_name` — ключ ноды либо
@@ -542,29 +550,30 @@ class VPNService:
                 отката на панели).
 
         """
-        if self.awgr is None:
-            raise AppError("Каскад не настроен: нет секции [awgr]")
-
+        entry = self._entry_node(awgr.settings)
         file_stem = uuid.uuid4().hex[:6]
         client_name = f"{user.username or user.telegram_id}_{file_stem}"
 
-        awgr_settings = settings_bot.awgr
-        public_key = await self.awgr.add_new_config(
+        public_key = await awgr.add_new_config(
             name=client_name,
             exit_id=exit_id,
             balance=balance,
             expires_at=end,
             note=f"tg_id={user.telegram_id}",
-            host=awgr_settings.client_host if awgr_settings else "",
+            host=awgr.settings.client_host,
         )
 
         try:
-            config = await self.awgr.fetch_config(public_key)
+            config = await awgr.fetch_config(public_key)
             file_conf, file_vpn, file_qr = await write_bundle(
                 name=file_stem,
                 location_prefix=location_prefix,
                 conf_text=config.conf,
-                vpn_link=self._cascade_vpn_link(config.conf, location_prefix),
+                vpn_link=self._cascade_vpn_link(
+                    conf_text=config.conf,
+                    location_prefix=location_prefix,
+                    container=entry.container,
+                ),
             )
             await self.api_adapter.add_config(
                 tg_id=user.telegram_id,
@@ -572,7 +581,7 @@ class VPNService:
                 pub_key=public_key,
                 node_name=node_name,
                 backend=VPNBackend.AWGR,
-                protocol=self._cascade_protocol(),
+                protocol=VPNProtocol.for_wg(entry.protocol_version).value,
                 config_ids=[public_key],
             )
         except (APIClientError, AppError):
@@ -582,7 +591,7 @@ class VPNService:
                 public_key,
             )
             try:
-                await self.awgr.delete_config(public_key)
+                await awgr.delete_config(public_key)
             except PanelError as rollback_exc:
                 # Откат не подменяет исходную ошибку — наверх уходит причина
                 # отказа. Клиент остаётся на панели, нужна ручная очистка,
@@ -605,14 +614,33 @@ class VPNService:
         return file_conf, file_vpn, file_qr, public_key
 
     @staticmethod
-    def _entry_prefix() -> str:
-        """Префикс локации РФ-входа — название подключения у «RU авто»."""
-        awgr = settings_bot.awgr
-        entry = settings_bot.vpn.get_optional(awgr.entry_node) if awgr else None
-        return entry.location_prefix if entry else "RU"
+    def _entry_node(settings: AwgrSettings) -> VPNNode:
+        """Нода РФ-входа каскада (`[awgr] entry_node`).
+
+        От неё каскадный конфиг берёт всё, что относится к точке
+        подключения, а не к стране выхода: префикс локации (название
+        подключения у «RU авто»), имя контейнера для ссылки `vpn://` и
+        версию протокола обфускации — клиент подключается именно ко входу,
+        набор параметров задаёт его `awg0.conf`.
+
+        Существование ноды гарантирует `Settings._validate_cascade_entry_node`:
+        при включённом каскаде конфиг без неё не проходит валидацию, поэтому
+        подставлять умолчания здесь не нужно — молчаливый фолбэк давал бы
+        пользователю рабочий с виду `.vpn` с чужим контейнером.
+
+        Args:
+            settings: Секция `[awgr]`.
+
+        Returns
+            VPNNode: Нода входа.
+
+        """
+        return settings_bot.vpn.get(settings.entry_node)
 
     @staticmethod
-    def _cascade_vpn_link(conf_text: str, location_prefix: str) -> str:
+    def _cascade_vpn_link(
+        *, conf_text: str, location_prefix: str, container: str
+    ) -> str:
         """Собирает ссылку `vpn://…` каскадного конфига своими силами.
 
         Готовую ссылку панель тоже отдаёт, но названием подключения в ней
@@ -630,6 +658,7 @@ class VPNService:
             location_prefix: Название подключения — префикс страны выхода у
                 кнопки локации либо префикс РФ-входа у «RU авто», где страна
                 не одна.
+            container: Имя контейнера ноды входа (см. `_entry_node`).
 
         Returns
             str: Ссылка вида `vpn://<base64>`.
@@ -637,43 +666,15 @@ class VPNService:
         """
         fields = parse_wg_conf(conf_text)
         endpoint_host, _, _ = (fields.get("Endpoint") or "").rpartition(":")
-        awgr_settings = settings_bot.awgr
-        entry = (
-            settings_bot.vpn.get_optional(awgr_settings.entry_node)
-            if awgr_settings
-            else None
-        )
         return build_vpn_link(
             conf_text=conf_text,
             fields=fields,
             host=endpoint_host.strip("[]"),
             port=endpoint_port(fields),
-            container=entry.container if entry else "amnezia-awg2",
+            container=container,
             description=location_prefix,
             dns_servers=fields.get("DNS", ""),
         )
-
-    @staticmethod
-    def _cascade_protocol() -> str:
-        """Протокол каскадного конфига для `VPNConfig.protocol`.
-
-        Берётся версия протокола РФ-входа (`[awgr] entry_node`), а не ноды
-        страны: клиент подключается именно к входу, его `awg0.conf` и задаёт
-        набор параметров обфускации. Если нода входа не сконфигурирована —
-        пустая строка, чтобы выдача не падала из-за поля, нужного только для
-        отображения в админке.
-
-        Returns
-            str: Значение `VPNProtocol` (например "wg_v3") либо "".
-
-        """
-        awgr = settings_bot.awgr
-        if awgr is None:
-            return ""
-        entry = settings_bot.vpn.get_optional(awgr.entry_node)
-        if entry is None:
-            return ""
-        return VPNProtocol.for_wg(entry.protocol_version).value
 
     async def get_mtproto_url(
         self, ssh_client_factory: type[HostDockerSSHClient], server_info: VPNNode
@@ -932,15 +933,16 @@ class VPNService:
                 и не поднимает выше, чтобы не откатывать прошедшую оплату.
 
         """
-        awgr_settings = settings_bot.awgr
-        if self.awgr is None or awgr_settings is None:
+        if self.awgr is None:
             return
 
         sub = user.current_subscription
         if sub is None:
             return
 
-        refs = awgr_settings.exits_for_tier(self._remnawave_tier(user.telegram_id, sub))
+        refs = self.awgr.settings.exits_for_tier(
+            self._remnawave_tier(user.telegram_id, sub)
+        )
         if not refs:
             return
 

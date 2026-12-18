@@ -7,6 +7,7 @@ import pytest
 
 from bot.app_error.api_error import APIClientConnectionError, APIClientHTTPError
 from bot.app_error.schema import ErrorDetail
+from bot.core.config import AwgrSettings
 from bot.integrations.api_client import APIClient
 from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
 from bot.vpn.utils.awgr.exceptions import (
@@ -42,15 +43,23 @@ def _not_found_error() -> APIClientHTTPError:
     return _http_error(400, "{'detail': {'$t': 'err.not_found', 'p': {}}}")
 
 
-def _adapter(mocker, totp_secret: str = "", prefix: str = "/secret"):
+def _settings(totp_secret: str = "", base_path: str = "secret") -> AwgrSettings:
+    """Секция `[awgr]` для адаптера — настоящая, а не мок: её читает он сам."""
+    return AwgrSettings(
+        api_url="panel",
+        enabled=True,
+        password="pw",
+        totp_secret=totp_secret,
+        base_path=base_path,
+    )
+
+
+def _adapter(mocker, totp_secret: str = "", base_path: str = "secret"):
     """Адаптер поверх замоканного `APIClient` (spec — чтобы мок держал контракт)."""
     api_client = mocker.AsyncMock(spec=APIClient)
     api_client.base_url = "https://panel:443"
     adapter = AwgRouterAdapter(
-        api_client,
-        password="pw",
-        totp_secret=totp_secret,
-        prefix=prefix,
+        api_client, settings=_settings(totp_secret=totp_secret, base_path=base_path)
     )
     return adapter, api_client
 
@@ -73,7 +82,7 @@ async def test_fetch_state_prepends_panel_prefix(mocker):
 @pytest.mark.asyncio
 async def test_empty_prefix_gives_plain_path(mocker):
     """Без `PANEL_BASE_PATH` путь остаётся обычным `/api/...`."""
-    adapter, api_client = _adapter(mocker, prefix="")
+    adapter, api_client = _adapter(mocker, base_path="")
     api_client.get.return_value = ({}, 200)
 
     await adapter.fetch_state()

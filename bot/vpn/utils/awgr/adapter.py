@@ -7,6 +7,7 @@ import pyotp
 from loguru import logger
 
 from bot.app_error.api_error import APIClientConnectionError, APIClientHTTPError
+from bot.core.config import AwgrSettings
 from bot.integrations.api_client import APIClient
 from bot.vpn.utils.awgr.exceptions import (
     AwgrAuthError,
@@ -62,44 +63,39 @@ class AwgRouterAdapter:
     сессии самостоятельно было бы гаданием — панель могла перезапуститься и
     обнулить сессии раньше срока.
 
-    Все адреса панели живут под её `PANEL_BASE_PATH` (`prefix`), включая сам
-    `/api/login`.
+    Все адреса панели живут под её `PANEL_BASE_PATH` (`settings.prefix`),
+    включая сам `/api/login`.
 
     Attributes
         api_client: HTTP-клиент панели (хранит cookie сессии).
-        prefix: Секретный префикс пути панели ("" либо "/<path>").
+        settings: Секция `[awgr]` целиком — единственный источник знания о
+            панели и её выходах. Сервис берёт `client_host`, `entry_node` и
+            группы тарифов отсюда же, а не из глобального `settings_bot`,
+            иначе «адаптер есть» и «настройки есть» пришлось бы проверять
+            по отдельности в каждом методе.
 
     """
 
-    def __init__(
-        self,
-        api_client: APIClient,
-        password: str,
-        totp_secret: str = "",
-        prefix: str = "",
-    ) -> None:
+    def __init__(self, api_client: APIClient, settings: AwgrSettings) -> None:
         """Инициализирует адаптер панели AWG-Router.
 
         Args:
             api_client: HTTP-клиент панели. Должен быть выделенным — его
                 cookie-jar хранит сессию панели.
-            password: Пароль панели.
-            totp_secret: base32-секрет TOTP панели. Пустой, если 2FA на
-                панели выключена.
-            prefix: Секретный префикс пути панели (`PANEL_BASE_PATH`).
+            settings: Секция `[awgr]`. Пароль обязателен при
+                `enabled=True` — это проверяет сама `AwgrSettings`.
 
         """
         self.api_client = api_client
-        self.prefix = prefix
-        self._password = password
-        self._totp = pyotp.TOTP(totp_secret) if totp_secret else None
+        self.settings = settings
+        self._totp = (
+            pyotp.TOTP(settings.totp_secret.get_secret_value())
+            if settings.totp_secret.get_secret_value()
+            else None
+        )
         self._login_lock = asyncio.Lock()
         # Ссылка из `cascade_exit` (id, имя или интерфейс) -> id выхода.
         self._exit_ids: dict[str, str] = {}
-        # id списка «весь интернет» — кэш между выдачами (см.
-        # `ensure_all_traffic_list`: панель удаляет список, как только на него
-        # не ссылается ни одно правило, поэтому кэш приходится перепроверять).
-        self._all_traffic_list: str = ""
         # Номер текущей сессии: растёт на каждый успешный логин. Нужен, чтобы
         # параллельные запросы, получившие 401 от одной и той же протухшей
         # сессии, логинились один раз, а не по разу каждый.
@@ -107,7 +103,7 @@ class AwgRouterAdapter:
 
     def _url(self, path: str) -> str:
         """Полный путь запроса с учётом секретного префикса панели."""
-        return f"{self.prefix}{path}"
+        return f"{self.settings.prefix}{path}"
 
     def _code(self) -> str | None:
         """Текущий код TOTP, либо `None`, если 2FA на панели не настроена."""
@@ -120,7 +116,9 @@ class AwgRouterAdapter:
 
     async def _post_login(self) -> dict[str, Any]:
         """Отправляет пароль и текущий код, возвращает тело ответа панели."""
-        payload: dict[str, Any] = {"password": self._password}
+        payload: dict[str, Any] = {
+            "password": self.settings.password.get_secret_value()
+        }
         code = self._code()
         if code is not None:
             payload["code"] = code
@@ -238,6 +236,9 @@ class AwgRouterAdapter:
                     action=action, reason=str(exc), status_code=502
                 ) from exc
 
+        # Недостижимо: обе итерации заканчиваются либо `return`, либо `raise`.
+        # Нужно, чтобы mypy видел возврат по всем путям — `for` он завершённым
+        # не считает.
         raise AwgrAuthError(reason="панель не приняла сессию после повторного входа")
 
     async def fetch_state(self) -> dict[str, Any]:
@@ -331,7 +332,9 @@ class AwgRouterAdapter:
         Создать его один раз руками нельзя: панель удаляет список, на который
         перестало ссылаться хоть одно правило (`drop_unused_lists`), — удаление
         последнего клиента «RU авто» уносит список с собой. Поэтому наличие
-        проверяется перед каждой выдачей, а найденный id кэшируется.
+        проверяется запросом перед каждой выдачей: кэшировать id между
+        выдачами нечего — он в любом случае требует подтверждения, а
+        состояние панели всё равно читается целиком ради самого списка.
 
         Опознаётся список по числу адресов, а не по имени: имя администратор
         может поменять, а «весь IPv4» — это всегда `2**32` адресов.
@@ -348,8 +351,7 @@ class AwgRouterAdapter:
         state = await self.fetch_state()
         for entry in state.get("lists") or []:
             if entry.get("addresses") == ALL_TRAFFIC_ADDRESSES:
-                self._all_traffic_list = str(entry["id"])
-                return self._all_traffic_list
+                return str(entry["id"])
 
         created, _ = await self._request(
             "POST",
@@ -368,7 +370,6 @@ class AwgRouterAdapter:
             )
 
         logger.info("Создан список «весь интернет» на панели: {}", list_id)
-        self._all_traffic_list = list_id
         return list_id
 
     # ------------------------------------------------------------- клиенты
@@ -750,5 +751,6 @@ class AwgRouterAdapter:
         """Представление адаптера без секретов."""
         return (
             f"{self.__class__.__name__}(base_url={self.api_client.base_url!r}, "
-            f"prefix={self.prefix!r}, totp={'on' if self._totp else 'off'})"
+            f"prefix={self.settings.prefix!r}, "
+            f"totp={'on' if self._totp else 'off'})"
         )

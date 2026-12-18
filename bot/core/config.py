@@ -752,6 +752,32 @@ class Settings(SettingsCommon):
 
     payment: PaymentSettings = Field(default_factory=PaymentSettings)
 
+    @model_validator(mode="after")
+    def _validate_cascade_entry_node(self) -> "Settings":
+        """Требует, чтобы `[awgr] entry_node` указывал на существующую ноду.
+
+        Проверка живёт здесь, а не в `AwgrSettings`: секция про панель не
+        видит реестр нод. Без неё опечатка в `entry_node` всплывала бы не
+        ошибкой, а молча испорченным файлом `.vpn` — имя контейнера и версия
+        протокола каскадного конфига берутся именно у ноды входа.
+
+        Returns
+            Settings: Валидированная конфигурация.
+
+        Raises
+            ValueError: Если каскад включён, а ноды входа нет в `[vpn.nodes]`.
+
+        """
+        if self.awgr is None or not self.awgr.enabled:
+            return self
+
+        if self.vpn.get_optional(self.awgr.entry_node) is None:
+            raise ValueError(
+                f"awgr.entry_node={self.awgr.entry_node!r} отсутствует в "
+                f"[vpn.nodes] (есть: {sorted(self.vpn.nodes)})"
+            )
+        return self
+
     @cached_property
     def messages(self) -> Box:
         """Возвращает тексты диалогов бота.

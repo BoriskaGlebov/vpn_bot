@@ -128,7 +128,7 @@ vpn_bot/
 ## Требования
 
 - Python 3.12 — та же версия, что в образах (`python:3.12-slim` в `bot/Dockerfile` и `api/Dockerfile`)
-- Poetry 1.8.0 — зафиксирована как `POETRY_VERSION` в обоих Dockerfile; CI блокирующей ячейкой проверяет ровно эту пару
+- Poetry 2.5.3 — зафиксирована как `POETRY_VERSION` в обоих Dockerfile и как дефолт `poetry-version` в `.github/actions/setup-poetry`; CI блокирующей ячейкой проверяет ровно эту пару. `poetry.lock` сгенерирован ею (`lock-version = "2.1"`), под более старой Poetry его не перегенерировать
 - PostgreSQL 14+
 - Redis 6+
 - (опционально) S3-совместимое хранилище — для медиа справки (например, Yandex Object Storage)
@@ -514,7 +514,7 @@ make env-check       # сверить .env.example с локальными .env*
 make ci-checks       # весь набор проверок + тесты одной командой
 ```
 
-`ruff.toml`/`[tool.mypy]` в `pyproject.toml` исключают из проверок `*/migrations/*`, `bot/tests/`, `api/tests/` и (только для mypy) `bot/vpn/utils/`. Коды и исключения pydocstyle — в `[tool.pydocstyle]` в `pyproject.toml` (единый источник для pre-commit и CI).
+`ruff.toml`/`[tool.mypy]` в `pyproject.toml` исключают из проверок `*/migrations/*`, `bot/tests/` и `api/tests/` — остальной код, включая `bot/vpn/utils/`, проверяется обоими. Коды и исключения pydocstyle — в `[tool.pydocstyle]` в `pyproject.toml` (единый источник для pre-commit и CI).
 
 ### Матрица версий в CI
 
@@ -522,7 +522,7 @@ Job `lint` гоняется на трёх ячейках, из которых б
 
 | Python | Poetry | Блокирует | Зачем |
 |---|---|---|---|
-| 3.12 | 1.8.0 | да | ровно то, что крутится в контейнерах (`python:3.12-slim` + `POETRY_VERSION` из Dockerfile) и на хосте (Ubuntu 24.04 → Python 3.12) |
+| 3.12 | 2.5.3 | да | ровно то, что крутится в контейнерах (`python:3.12-slim` + `POETRY_VERSION` из Dockerfile) и на хосте (Ubuntu 24.04 → Python 3.12) |
 | 3.12 | latest | нет | `poetry.lock` сгенерирован уже Poetry 2.x (`lock-version = 2.1`), так что ломаться может пара «новый poetry / старый формат» |
 | 3.14 | latest | нет | Python 3.14 — дефолт в Ubuntu 26.04 LTS; чтобы переезд на новый сервер не стал сюрпризом, но и не блокировал сегодняшний деплой |
 

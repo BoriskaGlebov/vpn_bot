@@ -228,10 +228,7 @@ class Container:
                 connect_timeout=awgr_settings.connect_timeout,
             )
             self.awgr = AwgRouterAdapter(
-                api_client=self._awgr_client,
-                password=awgr_settings.password.get_secret_value(),
-                totp_secret=awgr_settings.totp_secret.get_secret_value(),
-                prefix=awgr_settings.prefix,
+                api_client=self._awgr_client, settings=awgr_settings
             )
         else:
             self._awgr_client = None
@@ -302,11 +299,10 @@ class Container:
         бывает недоступна временно, а остальные сценарии бота (подписки,
         оплата, Remnawave) от неё не зависят.
         """
-        awgr_settings = settings_bot.awgr
-        if self.awgr is None or awgr_settings is None:
+        if self.awgr is None:
             return
 
-        problem = await check_client_host(self.awgr, awgr_settings.client_host)
+        problem = await check_client_host(self.awgr, self.awgr.settings.client_host)
         if problem:
             logger.error("Каскад: {}", problem)
 
@@ -318,7 +314,7 @@ class Container:
         refs.update(
             {
                 f"тариф {tier} → {ref}": ref
-                for tier, group in awgr_settings.tier_exits.items()
+                for tier, group in self.awgr.settings.tier_exits.items()
                 for ref in group
             }
         )

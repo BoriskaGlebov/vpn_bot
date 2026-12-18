@@ -216,6 +216,18 @@ Cascade specifics worth knowing before touching `bot/vpn/utils/awgr/`:
   direct SSH path, which is deliberately kept as a fallback (#458).
 - `RU_AUTO_NODE` (`shared/vpn/locations.py`) is the `node_name` for «RU авто» configs: they
   have no single country, so both the bot and the admin UI show the mode instead of a flag.
+- `AwgRouterAdapter` carries the whole `[awgr]` section as `adapter.settings`, so
+  "cascade is configured" is the single check `self.awgr is None` — don't re-read
+  `settings_bot.awgr` next to it, that's how six unreachable `None` branches appeared.
+  Menu registration (`bot/vpn/router.py`, `bot/users/keyboards/markup_kb.py`) is the
+  exception: it runs before the container exists and reads the section directly.
+- `[awgr] entry_node` must name a node that exists in `[vpn.nodes]` —
+  `Settings._validate_cascade_entry_node` enforces it at startup, because the cascade
+  config takes its container name and protocol version from the entry node, and a silent
+  fallback there ships a plausible-looking `.vpn` pointing at the wrong container.
+- Startup checks (`Container._check_cascade_exits`) must never raise: `check_client_host`
+  and `check_cascade_exits` return problems as text. An unreachable panel has to leave the
+  bot running — subscriptions, payments and Remnawave don't depend on the cascade.
 
 A fourth backend, XRay/3x-ui, was removed in #380 after the migration to Remnawave — if you
 find leftover mentions of `ThreeXUIAdapter`/`XRayRegistry`/`[vpn.nodes.*.xray]`, they are

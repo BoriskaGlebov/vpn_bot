@@ -5,8 +5,8 @@ from typing import Any, Protocol
 from bot.vpn.utils.awgr.exceptions import AwgrError
 
 
-class ExitResolver(Protocol):
-    """То, что нужно сверке от адаптера панели: превратить ссылку в id выхода."""
+class CascadePanel(Protocol):
+    """То, что нужно сверке конфига от адаптера панели AWG-Router."""
 
     async def resolve_exit(self, ref: str) -> str:
         """Возвращает идентификатор выхода по ссылке из конфига."""
@@ -17,7 +17,7 @@ class ExitResolver(Protocol):
         ...
 
 
-async def check_client_host(adapter: ExitResolver, client_host: str) -> str:
+async def check_client_host(adapter: CascadePanel, client_host: str) -> str:
     """Проверяет, что панель примет заданный адрес сервера для клиентов.
 
     Адрес (`[awgr] client_host`) обязан быть среди адресов панели: её
@@ -26,6 +26,11 @@ async def check_client_host(adapter: ExitResolver, client_host: str) -> str:
     пользователя. Проверка нужна и затем, что по умолчанию панель
     подставляет клиентам свой внешний IP — при смене IP сервера все
     выданные конфиги перестанут работать.
+
+    Недоступность панели возвращается текстом, а не исключением, — как и
+    расхождение в адресе. Вызывающий код здесь — старт бота, и упавшая
+    панель не должна мешать ему подняться: подписки, оплата и Remnawave от
+    каскада не зависят.
 
     Args:
         adapter: Адаптер панели.
@@ -37,7 +42,10 @@ async def check_client_host(adapter: ExitResolver, client_host: str) -> str:
     """
     if not client_host:
         return ""
-    state = await adapter.fetch_state()
+    try:
+        state = await adapter.fetch_state()
+    except AwgrError as exc:
+        return f"адрес {client_host!r} не сверен — панель не ответила: {exc}"
     choices = (state.get("hosts") or {}).get("choices") or []
     if client_host in choices:
         return ""
@@ -74,7 +82,7 @@ class ExitCheck:
 
 
 async def check_cascade_exits(
-    adapter: ExitResolver, refs: Mapping[str, str]
+    adapter: CascadePanel, refs: Mapping[str, str]
 ) -> list[ExitCheck]:
     """Сверяет ссылки на выходы из конфига с тем, что реально есть на панели.
 

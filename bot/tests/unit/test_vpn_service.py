@@ -1437,6 +1437,18 @@ def _cascade_node() -> SimpleNamespace:
     )
 
 
+def _awgr_settings() -> AwgrSettings:
+    """Настройки панели с группами выходов по тарифам (как в develop-конфиге)."""
+    return AwgrSettings(
+        api_url="panel.example",
+        enabled=True,
+        password="pw",
+        client_host="ru.example",
+        tier_exits={"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]},
+        tier_map={t: "standard" for t in SUBSCRIPTION_TIERS} | {"premium": "premium"},
+    )
+
+
 def _cascade_service(mocker, user_out, *, can_add: bool = True):
     """VPNService с замоканной панелью каскада и подписанным пользователем."""
     api_adapter = mocker.AsyncMock()
@@ -1452,6 +1464,10 @@ def _cascade_service(mocker, user_out, *, can_add: bool = True):
     awgr.fetch_config.return_value = AwgrClientConfig(
         conf="[Interface]\nAddress = 10.8.0.2/32", link="vpn://abc", name="x"
     )
+
+    # `spec=` поднимает только атрибуты класса, а `settings` адаптер заводит
+    # в `__init__` — без явной привязки сервис читал бы мок без настроек.
+    awgr.settings = _awgr_settings()
 
     service = VPNService(adapter=api_adapter, user_adapter=user_adapter, awgr=awgr)
     return service, api_adapter, awgr
@@ -1487,12 +1503,17 @@ async def test_generate_cascade_config_success(mocker, user_out, tmp_path):
     assert pub_key == "PUBKEY"
     awgr.resolve_exit.assert_awaited_once_with("GERMANY")
     assert awgr.add_new_config.await_args.kwargs["exit_id"] == "u874162"
+    # Адрес РФ-входа берётся у самого адаптера, а не из глобального конфига.
+    assert awgr.add_new_config.await_args.kwargs["host"] == "ru.example"
 
     saved = api_adapter.add_config.await_args.kwargs
     assert saved["backend"] == VPNBackend.AWGR
     assert saved["node_name"] == "de"
     assert saved["pub_key"] == "PUBKEY"
     assert saved["config_ids"] == ["PUBKEY"]
+    # Протокол — версия ноды входа (`[awgr] entry_node`), а не страны выхода.
+    entry = settings_bot.vpn.get(_awgr_settings().entry_node)
+    assert saved["protocol"] == VPNProtocol.for_wg(entry.protocol_version).value
 
 
 @pytest.mark.asyncio
@@ -1576,23 +1597,10 @@ async def test_generate_cascade_config_without_integration_raises(mocker, user_o
 # --- RU авто: группа выходов по тарифу --------------------------------------
 
 
-def _awgr_settings() -> AwgrSettings:
-    """Настройки панели с группами выходов по тарифам (как в develop-конфиге)."""
-    return AwgrSettings(
-        api_url="panel.example",
-        enabled=True,
-        password="pw",
-        client_host="ru.example",
-        tier_exits={"standard": ["GERMANY"], "premium": ["GERMANY", "SOFIA"]},
-        tier_map={t: "standard" for t in SUBSCRIPTION_TIERS} | {"premium": "premium"},
-    )
-
-
 @pytest.mark.asyncio
 async def test_generate_ru_auto_config_uses_tier_group(mocker, user_out, tmp_path):
     """Выдача «RU авто»: группа выходов тарифа, `node_name` без страны."""
     service, api_adapter, awgr = _cascade_service(mocker, user_out)
-    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
     awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
     mocker.patch(
         "bot.vpn.services.write_bundle",
@@ -1616,7 +1624,6 @@ async def test_generate_ru_auto_config_uses_tier_group(mocker, user_out, tmp_pat
 async def test_generate_ru_auto_config_without_tier_group_raises(mocker, user_out):
     """Тариф без группы выходов — отказ, а не клиент «как у всех» мимо тарифа."""
     service, _, awgr = _cascade_service(mocker, user_out)
-    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
     # Уровень `admin` в `tier_map` этой панели не замаплен: валидатор требует
     # только типы подписок, а админам `_remnawave_tier` отдаёт именно его.
     mocker.patch.object(settings_bot.core, "admin_ids", {user_out.telegram_id})
@@ -1633,7 +1640,6 @@ async def test_generate_ru_auto_config_without_tier_group_raises(mocker, user_ou
 async def test_sync_awgr_tier_rewrites_only_ru_auto_configs(mocker, user_out):
     """Смена тарифа переписывает группу у «RU авто», не трогая кнопки локаций."""
     service, _, awgr = _cascade_service(mocker, user_out)
-    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
     awgr.resolve_exit.side_effect = ["u_de", "u_sof"]
     user_out.current_subscription.type = "premium"
     user_out.vpn_configs = [
@@ -1668,7 +1674,6 @@ async def test_sync_awgr_tier_rewrites_only_ru_auto_configs(mocker, user_out):
 async def test_sync_awgr_tier_skips_missing_panel_client(mocker, user_out):
     """Клиента на панели уже нет — оплата не падает из-за «призрака» в БД."""
     service, _, awgr = _cascade_service(mocker, user_out)
-    mocker.patch.object(settings_bot, "awgr", _awgr_settings())
     awgr.resolve_exit.return_value = "u_de"
     awgr.set_balance_group.side_effect = AwgrClientNotFoundError(public_key="GHOST")
     user_out.vpn_configs = [

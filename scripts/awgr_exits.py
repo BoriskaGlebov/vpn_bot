@@ -37,12 +37,7 @@ async def report() -> int:
     client = APIClient(
         base_url=awgr.api_url, port=awgr.api_port, scheme=awgr.api_scheme
     )
-    adapter = AwgRouterAdapter(
-        api_client=client,
-        password=awgr.password.get_secret_value(),
-        totp_secret=awgr.totp_secret.get_secret_value(),
-        prefix=awgr.prefix,
-    )
+    adapter = AwgRouterAdapter(api_client=client, settings=awgr)
 
     print(f"Панель: {client.base_url}{awgr.prefix}")
     try:
@@ -63,15 +58,13 @@ async def report() -> int:
             for name, node in settings_bot.vpn.nodes.items()
             if node.cascade_exit is not None
         }
-        awgr_settings = settings_bot.awgr
-        if awgr_settings is not None:
-            refs.update(
-                {
-                    f"тариф {tier} → {ref}": ref
-                    for tier, group in awgr_settings.tier_exits.items()
-                    for ref in group
-                }
-            )
+        refs.update(
+            {
+                f"тариф {tier} → {ref}": ref
+                for tier, group in awgr.tier_exits.items()
+                for ref in group
+            }
+        )
         checks = await check_cascade_exits(adapter, refs)
         for check in checks:
             if check.ok:

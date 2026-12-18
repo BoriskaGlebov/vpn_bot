@@ -1,3 +1,5 @@
+from collections.abc import Awaitable, Callable
+from typing import Any
 from uuid import UUID
 
 from loguru import logger
@@ -87,10 +89,11 @@ class SubscriptionService:
         всегда продлевается текущая подписка и устанавливается тип `PREMIUM`.
         В противном случае создается новая подписка через DAO.
 
-        После продления подписки в БД дополнительно приводит Remnawave-конфиги
-        пользователя к оплаченному состоянию — срок и тир (см.
-        `_apply_panels_after_payment`). Иначе срок действия/уровень доступа
-        в БД обновится, а реальный доступ на панели останется со старыми.
+        После продления подписки в БД дополнительно приводит панельные конфиги
+        пользователя к оплаченному состоянию — срок и тир на Remnawave и в
+        каскаде AWG-Router (см. `_apply_panels_after_payment`). Иначе срок
+        действия/уровень доступа в БД обновится, а реальный доступ на панелях
+        останется со старыми.
         Ошибка на панели не должна откатывать уже прошедшую оплату и
         обновление подписки в БД, поэтому она только логируется.
 
@@ -116,27 +119,37 @@ class SubscriptionService:
         return res
 
     async def _apply_panels_after_payment(self, user: SUserOut) -> None:
-        """Продлевает сроки на панелях и синхронизирует squad'ы после оплаты.
+        """Продлевает сроки на панелях и синхронизирует тиры после оплаты.
 
-        Касается обеих панелей: Remnawave (`expireAt` + squad'ы тарифа) и
-        каскада AWG-Router (срок клиента + группа выходов «RU авто»). Ошибка
-        панели только логируется (не откатывает прошедшую оплату) — срок и
-        тир пересчитываются при следующем продлении.
+        Три независимых шага: продление срока на обеих панелях, squad'ы
+        Remnawave под оплаченный тариф и группа выходов «RU авто» каскада.
+        Каждый выполняется и логируется отдельно — сбой одной панели не
+        должен отменять применение оплаты на другой: иначе апгрейд
+        standard -> premium при 502 от одной из них оставлял бы
+        пользователя на старом тарифе везде, хотя в БД он уже премиум.
+
+        Ошибка панели только логируется (не откатывает прошедшую оплату) —
+        срок и тир пересчитываются при следующем продлении.
 
         Args:
             user: Пользователь с уже применённой подпиской.
 
         """
-        try:
-            await self.vpn_service.extend_user_panel_subscriptions(user=user)
-            await self.vpn_service.sync_remnawave_tier(user=user)
-            await self.vpn_service.sync_awgr_tier(user=user)
-        except PanelError as exc:
-            logger.error(
-                "Не удалось применить оплату к панелям tg_id={}: {}",
-                user.telegram_id,
-                exc,
-            )
+        steps: tuple[tuple[str, Callable[..., Awaitable[Any]]], ...] = (
+            ("срок на панелях", self.vpn_service.extend_user_panel_subscriptions),
+            ("squad'ы Remnawave", self.vpn_service.sync_remnawave_tier),
+            ("выходы RU авто", self.vpn_service.sync_awgr_tier),
+        )
+        for what, step in steps:
+            try:
+                await step(user=user)
+            except PanelError as exc:
+                logger.error(
+                    "Не удалось применить оплату к панелям ({}) tg_id={}: {}",
+                    what,
+                    user.telegram_id,
+                    exc,
+                )
 
     async def _get_referral_info(self, tg_id: int) -> str:
         """Формирует текстовую информацию о реферальной статистике пользователя.
@@ -353,7 +366,8 @@ class SubscriptionService:
 
         После подтверждения подписка пользователя продлевается в БД `api/`
         (см. `SConfirmPaymentResponse.subscription_res`) — следом продлевается
-        срок и синхронизируются squad'ы его Remnawave-конфигов (см.
+        срок на панелях и синхронизируются тиры его панельных конфигов:
+        squad'ы Remnawave и группа выходов «RU авто» (см.
         `_apply_panels_after_payment`).
 
         Args:
@@ -377,7 +391,7 @@ class SubscriptionService:
 
         Аналог `confirm_transaction`, но для автоматического подтверждения
         оплаты картой (см. `PaymentWebhookService.handle_event`) — так же
-        продлевает срок и синхронизирует squad'ы Remnawave-конфигов после
+        продлевает срок и синхронизирует тиры панельных конфигов после
         продления подписки в БД.
 
         Args:

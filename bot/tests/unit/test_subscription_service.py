@@ -162,6 +162,24 @@ async def test_apply_panels_after_payment_extend_panel_error_does_not_raise(
 
 
 @pytest.mark.asyncio
+async def test_apply_panels_after_payment_steps_are_independent(
+    service, mock_vpn_service, user_out
+):
+    """Сбой первого шага не отменяет синхронизацию тиров на остальных панелях.
+
+    Регрессия: все три шага стояли под одним `try`, и 502 от одной панели
+    при продлении оставлял пользователя на старом тарифе везде, хотя в БД он
+    уже премиум.
+    """
+    mock_vpn_service.extend_user_panel_subscriptions.side_effect = PanelError("boom")
+
+    await service._apply_panels_after_payment(user=user_out)
+
+    mock_vpn_service.sync_remnawave_tier.assert_awaited_once_with(user=user_out)
+    mock_vpn_service.sync_awgr_tier.assert_awaited_once_with(user=user_out)
+
+
+@pytest.mark.asyncio
 async def test_apply_panels_after_payment_sync_tier_panel_error_does_not_raise(
     service, mock_vpn_service, user_out
 ):
