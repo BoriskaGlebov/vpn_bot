@@ -207,6 +207,23 @@ Cascade specifics worth knowing before touching `bot/vpn/utils/awgr/`:
 - A rule requires a non-empty list, so "all traffic" is a manual `0.0.0.0/0` list. The panel
   deletes any list no rule references, so `ensure_all_traffic_list` re-creates it on every
   issuance and finds it by `addresses == 2**32` rather than by name.
+- **Per-client rules replace the general ones, they don't extend them** (`rules = cp["rules"]
+  if rules_mode == "custom"` in the panel's `app/engine/routes.py`). Location buttons send
+  `rules_mode: inherit`, so the panel's own routing rules apply to them for free. «RU авто»
+  needs a rule of its own for the tier's balance group, so `set_balance_group` copies the
+  general rules in ahead of its catch-all — otherwise those clients lose "RU stays in RU"
+  and every targeted admin rule. Rule order is load-bearing: the panel stops at the first
+  match, so the `0.0.0.0/0` rule must stay last. Copies are a snapshot taken at issuance;
+  editing general rules in the panel reaches already-issued configs on the next
+  `sync_awgr_tier` (i.e. after a payment) or when a new config is issued.
+- Routing of "Russian traffic stays in Russia" is configured **in the panel**, not in the
+  bot: country lists (`kind: country`, where the list id is the country code) and the ready
+  «Применить для России» preset (`app/countries.py`: `.ru/.su/.рф` + Yandex DNS) with
+  `outbound: direct`. Network and domain lists cannot be mixed in one rule
+  (`err.rule_mixed_domains`), so RU takes two rules.
+- A rule's own `dns` is resolved **through that rule's exit** (`app/dnsproxy.py`), but the
+  panel accepts `dns` only on domain rules — the catch-all `0.0.0.0/0` can't carry one, so
+  "resolve abroad at whatever exit the balancer picked" is not expressible.
 - Auth is password (+ TOTP) exchanged for a 4-hour cookie session; the adapter re-logs in on
   401. Each TOTP code is single-use on the panel's side.
 - "Client not found" is **404** on `PUT /api/limits`, but **400 with `err.not_found`** on

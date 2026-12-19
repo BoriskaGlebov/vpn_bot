@@ -385,6 +385,165 @@ async def test_set_balance_group_rejects_empty_group(mocker):
     api_client.put.assert_not_awaited()
 
 
+# --- общие правила панели в политике клиента --------------------------------
+
+
+def _state_with_general_rules(rules: list[dict]) -> dict:
+    """Состояние панели со списком «весь интернет» и общими правилами."""
+    return {
+        "lists": [{"id": "l_all", "addresses": 2**32}],
+        "routing": {"rules": rules},
+    }
+
+
+@pytest.mark.asyncio
+async def test_balance_group_keeps_general_rules_above_all_traffic(mocker):
+    """Общие правила панели копируются клиенту и стоят ВЫШЕ «всего трафика».
+
+    Свои правила клиента вытесняют общие целиком, поэтому без копии «RU авто»
+    терял бы и «российское — напрямую», и точечные правила администратора:
+    весь трафик, включая российский, уезжал бы за границу.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        _state_with_general_rules(
+            [
+                {"id": "r_ru", "lists": ["ru"], "outbound": "direct"},
+                {
+                    "id": "r_dom",
+                    "lists": ["l_zones"],
+                    "outbound": "direct",
+                    "dns": ["77.88.8.8"],
+                    "comment": "домены РФ",
+                },
+                {"id": "r_bg", "lists": ["l_claude"], "outbound": "up:u_sofia"},
+            ]
+        ),
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1", "u2"], note="tg_id=123")
+
+    rules = api_client.put.await_args[1]["json"]["rules"]
+
+    assert [r["lists"] for r in rules] == [
+        ["ru"],
+        ["l_zones"],
+        ["l_claude"],
+        ["l_all"],
+    ]
+    assert rules[0] == {"lists": ["ru"], "outbound": "direct"}
+    assert rules[1]["dns"] == ["77.88.8.8"]
+    assert rules[-1]["balance"] == ["u1", "u2"]
+
+
+@pytest.mark.asyncio
+async def test_general_rules_copied_without_limits_and_ids(mocker):
+    """Копируется маршрут, но не лимиты правила и не его id.
+
+    `quota`/`rate_*` — это лимиты НА ПРАВИЛО: копия у каждого клиента
+    размножила бы их по числу клиентов. Чужой `id` панель всё равно заменит
+    своим, а совпадающие id у разных клиентов только путают.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        _state_with_general_rules(
+            [
+                {
+                    "id": "r_ru",
+                    "lists": ["ru"],
+                    "outbound": "direct",
+                    "quota": 100,
+                    "quota_action": "block",
+                    "rate_down": 50,
+                    "rate_up": 10,
+                    "quota_hit": "2026-12",
+                }
+            ]
+        ),
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1"])
+
+    assert api_client.put.await_args[1]["json"]["rules"][0] == {
+        "lists": ["ru"],
+        "outbound": "direct",
+    }
+
+
+@pytest.mark.asyncio
+async def test_disabled_general_rules_are_skipped(mocker):
+    """Выключенное правило не копируется — место в пределе правил не тратится."""
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        _state_with_general_rules(
+            [
+                {
+                    "id": "r_off",
+                    "lists": ["ru"],
+                    "outbound": "direct",
+                    "enabled": False,
+                },
+                {"id": "r_on", "lists": ["l_claude"], "outbound": "up:u_sofia"},
+            ]
+        ),
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1"])
+
+    rules = api_client.put.await_args[1]["json"]["rules"]
+
+    assert [r["lists"] for r in rules] == [["l_claude"], ["l_all"]]
+
+
+@pytest.mark.asyncio
+async def test_all_traffic_rule_survives_rule_limit(mocker):
+    """Правил больше предела панели — лишние общие отсекаются, своё остаётся.
+
+    Без правила «весь трафик» клиент ушёл бы по `outbound = inherit`, то есть
+    мимо группы выходов своего тарифа.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        _state_with_general_rules(
+            [
+                {"id": f"r{i}", "lists": [f"l{i}"], "outbound": "direct"}
+                for i in range(60)
+            ]
+        ),
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1"])
+
+    rules = api_client.put.await_args[1]["json"]["rules"]
+
+    assert len(rules) == 50
+    assert rules[-1]["balance"] == ["u1"]
+
+
+@pytest.mark.asyncio
+async def test_balance_group_reads_state_once(mocker):
+    """Состояние панели читается одним запросом на выдачу, а не двумя.
+
+    `/api/state` собирает статистику по всем клиентам — лишний поход за ним
+    на каждую выдачу конфига не бесплатен.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (_state_with_general_rules([]), 200)
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_balance_group("PUBKEY", ["u1"])
+
+    api_client.get.assert_awaited_once_with("/secret/api/state")
+
+
 @pytest.mark.asyncio
 async def test_add_new_config_with_balance_applies_group(mocker):
     """Выдача «RU авто»: вместо фиксированного выхода — правило с группой."""
