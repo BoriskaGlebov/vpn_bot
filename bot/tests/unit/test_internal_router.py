@@ -20,7 +20,10 @@ from bot.core.exceptions.handlers import app_error_handler
 from bot.internal.dependencies import get_vpn_service
 from bot.internal.router import router
 from bot.vpn.services import VPNService
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exceptions import AwgrRequestError
 from shared.enums.vpn_enum import VPNRevokeStatus
+from shared.vpn.locations import RU_AUTO_NODE
 
 API_KEY = "test-internal-api-key"
 URL = "/internal/vpn/revoke"
@@ -144,6 +147,69 @@ async def test_revoke_node_error(client, vpn_service_mock, payload):
     body = response.json()
     assert body["status"] == VPNRevokeStatus.NODE_ERROR
     assert "cfg.conf" in body["detail"]
+
+
+@pytest.mark.bot
+@pytest.mark.asyncio
+async def test_revoke_cascade_config_reaches_panel(app, client, mocker, payload):
+    """Удаление каскадного конфига из админки доходит до панели, а не до SSH.
+
+    Здесь подменяется не `VPNService`, а только адаптер панели под ним: иначе
+    тест проверял бы, что роутер зовёт мок, и разрыв цепочки
+    админка → канал → сервис → панель остался бы незамеченным.
+    """
+    awgr = mocker.AsyncMock(spec=AwgRouterAdapter)
+    awgr.delete_config.return_value = True
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=awgr
+    )
+    ssh_delete = mocker.patch.object(service, "_delete_from_ssh_nodes")
+    app.dependency_overrides[get_vpn_service] = lambda: service
+    payload["config"] |= {
+        "backend": "awgr",
+        "node_name": RU_AUTO_NODE,
+        "pub_key": "PUBKEY",
+        "config_ids": ["PUBKEY"],
+    }
+
+    response = await client.post(URL, json=payload, headers={"X-API-Key": API_KEY})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == VPNRevokeStatus.OK
+    awgr.delete_config.assert_awaited_once_with(config_id="PUBKEY")
+    ssh_delete.assert_not_called()
+
+
+@pytest.mark.bot
+@pytest.mark.asyncio
+async def test_revoke_cascade_config_keeps_db_record_when_panel_fails(
+    app, client, mocker, payload
+):
+    """Панель недоступна — `node_error`, и `api/` не удаляет запись из БД.
+
+    Иначе доступ остался бы жить на панели, а в учёте бота его бы не было —
+    ровно тот класс расхождения, из-за которого удаление вообще проходит
+    через бота, а не делается SQLAdmin'ом напрямую в БД.
+    """
+    awgr = mocker.AsyncMock(spec=AwgRouterAdapter)
+    awgr.delete_config.side_effect = AwgrRequestError(
+        action="DELETE /api/users", reason="панель недоступна", status_code=502
+    )
+    service = VPNService(
+        adapter=mocker.AsyncMock(), user_adapter=mocker.AsyncMock(), awgr=awgr
+    )
+    app.dependency_overrides[get_vpn_service] = lambda: service
+    payload["config"] |= {
+        "backend": "awgr",
+        "node_name": RU_AUTO_NODE,
+        "pub_key": "PUBKEY",
+        "config_ids": ["PUBKEY"],
+    }
+
+    response = await client.post(URL, json=payload, headers={"X-API-Key": API_KEY})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == VPNRevokeStatus.NODE_ERROR
 
 
 @pytest.mark.bot

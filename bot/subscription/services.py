@@ -1,3 +1,5 @@
+from collections.abc import Awaitable, Callable
+from typing import Any
 from uuid import UUID
 
 from loguru import logger
@@ -87,14 +89,13 @@ class SubscriptionService:
         всегда продлевается текущая подписка и устанавливается тип `PREMIUM`.
         В противном случае создается новая подписка через DAO.
 
-        После продления подписки в БД дополнительно продлевает уже выданные
-        пользователю XRay-конфиги на панелях 3x-ui (см. `VPNService.
-        extend_user_xray_subscription`) и приводит его Remnawave-конфиги к
-        оплаченному состоянию — срок и тир (см. `_apply_remnawave_after_payment`).
-        Иначе срок действия/уровень доступа в БД обновится, а реальный доступ
-        на панелях останется со старыми. Ошибка на панели не должна
-        откатывать уже прошедшую оплату и обновление подписки в БД, поэтому
-        она только логируется.
+        После продления подписки в БД дополнительно приводит панельные конфиги
+        пользователя к оплаченному состоянию — срок и тир на Remnawave и в
+        каскаде AWG-Router (см. `_apply_panels_after_payment`). Иначе срок
+        действия/уровень доступа в БД обновится, а реальный доступ на панелях
+        останется со старыми.
+        Ошибка на панели не должна откатывать уже прошедшую оплату и
+        обновление подписки в БД, поэтому она только логируется.
 
         Args:
             tg_id (int): Telegram ID пользователя.
@@ -113,36 +114,19 @@ class SubscriptionService:
             tg_id=tg_id, months=months, premium=premium
         )
 
-        await self._extend_xray_after_payment(user=res)
-        await self._apply_remnawave_after_payment(user=res)
+        await self._apply_panels_after_payment(user=res)
 
         return res
 
-    async def _extend_xray_after_payment(self, user: SUserOut) -> None:
-        """Продлевает XRay-конфиги пользователя на панели после оплаты.
+    async def _apply_panels_after_payment(self, user: SUserOut) -> None:
+        """Продлевает сроки на панелях и синхронизирует тиры после оплаты.
 
-        Общий шаг для всех точек, где подписка продлевается в БД по факту
-        оплаты (`activate_paid_subscription`, `confirm_transaction`,
-        `webhook_confirm_transaction`) — без него подписка в БД обновляется,
-        а выданные ранее XRay-конфиги на 3x-ui остаются со старым сроком.
-        Ошибка продления на панели не должна откатывать уже подтверждённую
-        оплату, поэтому она только логируется.
-
-        Args:
-            user: Пользователь с уже применённой (продлённой) подпиской.
-
-        """
-        try:
-            await self.vpn_service.extend_user_xray_subscription(user=user)
-        except PanelError as exc:
-            logger.error(
-                "Не удалось продлить XRay-конфиги на панели tg_id={}: {}",
-                user.telegram_id,
-                exc,
-            )
-
-    async def _apply_remnawave_after_payment(self, user: SUserOut) -> None:
-        """Продлевает `expireAt` и синхронизирует squad'ы тарифа после оплаты.
+        Три независимых шага: продление срока на обеих панелях, squad'ы
+        Remnawave под оплаченный тариф и группа выходов «RU авто» каскада.
+        Каждый выполняется и логируется отдельно — сбой одной панели не
+        должен отменять применение оплаты на другой: иначе апгрейд
+        standard -> premium при 502 от одной из них оставлял бы
+        пользователя на старом тарифе везде, хотя в БД он уже премиум.
 
         Ошибка панели только логируется (не откатывает прошедшую оплату) —
         срок и тир пересчитываются при следующем продлении.
@@ -151,15 +135,21 @@ class SubscriptionService:
             user: Пользователь с уже применённой подпиской.
 
         """
-        try:
-            await self.vpn_service.extend_user_remnawave_subscription(user=user)
-            await self.vpn_service.sync_remnawave_tier(user=user)
-        except PanelError as exc:
-            logger.error(
-                "Не удалось применить оплату к Remnawave tg_id={}: {}",
-                user.telegram_id,
-                exc,
-            )
+        steps: tuple[tuple[str, Callable[..., Awaitable[Any]]], ...] = (
+            ("срок на панелях", self.vpn_service.extend_user_panel_subscriptions),
+            ("squad'ы Remnawave", self.vpn_service.sync_remnawave_tier),
+            ("выходы RU авто", self.vpn_service.sync_awgr_tier),
+        )
+        for what, step in steps:
+            try:
+                await step(user=user)
+            except PanelError as exc:
+                logger.error(
+                    "Не удалось применить оплату к панелям ({}) tg_id={}: {}",
+                    what,
+                    user.telegram_id,
+                    exc,
+                )
 
     async def _get_referral_info(self, tg_id: int) -> str:
         """Формирует текстовую информацию о реферальной статистике пользователя.
@@ -375,10 +365,10 @@ class SubscriptionService:
         """Подтверждает платёжную транзакцию (администратором).
 
         После подтверждения подписка пользователя продлевается в БД `api/`
-        (см. `SConfirmPaymentResponse.subscription_res`) — следом продлеваются
-        его XRay-конфиги на панелях 3x-ui (см. `_extend_xray_after_payment`)
-        и синхронизируются squad'ы его Remnawave-конфигов (см.
-        `_apply_remnawave_after_payment`).
+        (см. `SConfirmPaymentResponse.subscription_res`) — следом продлевается
+        срок на панелях и синхронизируются тиры его панельных конфигов:
+        squad'ы Remnawave и группа выходов «RU авто» (см.
+        `_apply_panels_after_payment`).
 
         Args:
             transaction_id: UUID транзакции.
@@ -390,8 +380,7 @@ class SubscriptionService:
         tx_res = await self.payment_service.confirm_transaction(
             transaction_id=transaction_id
         )
-        await self._extend_xray_after_payment(user=tx_res.subscription_res)
-        await self._apply_remnawave_after_payment(user=tx_res.subscription_res)
+        await self._apply_panels_after_payment(user=tx_res.subscription_res)
         return tx_res
 
     async def webhook_confirm_transaction(
@@ -402,8 +391,8 @@ class SubscriptionService:
 
         Аналог `confirm_transaction`, но для автоматического подтверждения
         оплаты картой (см. `PaymentWebhookService.handle_event`) — так же
-        продлевает XRay-конфиги на панелях 3x-ui и синхронизирует squad'ы
-        Remnawave-конфигов после продления подписки в БД.
+        продлевает срок и синхронизирует тиры панельных конфигов после
+        продления подписки в БД.
 
         Args:
             transaction_id: UUID транзакции.
@@ -415,6 +404,5 @@ class SubscriptionService:
         tx_res = await self.payment_service.webhook_confirm_transaction(
             transaction_id=transaction_id
         )
-        await self._extend_xray_after_payment(user=tx_res.subscription_res)
-        await self._apply_remnawave_after_payment(user=tx_res.subscription_res)
+        await self._apply_panels_after_payment(user=tx_res.subscription_res)
         return tx_res

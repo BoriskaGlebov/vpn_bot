@@ -29,41 +29,38 @@ def main_kb(
         builder.row(
             KeyboardButton(text=MainMenuText.PREMIUM.value),
         )
-        # Remnawave-подписка показывается перед XRay-локациями — это новый
+        # Remnawave-подписка показывается перед кнопками по странам — это новый
         # "флагманский" сценарий, который пользователь выбирает по умолчанию,
-        # а старые кнопки по странам остаются как запасной путь.
+        # а кнопки отдельных локаций (AmneziaWG) остаются как запасной путь.
         remnawave_enabled = (
             settings_bot.remnawave is not None and settings_bot.remnawave.enabled
         )
         if remnawave_enabled:
             builder.row(KeyboardButton(text=MainMenuText.VPN_PRO.value))
+        ru_auto_enabled = (
+            settings_bot.awgr is not None and settings_bot.awgr.ru_auto_enabled
+        )
+        if ru_auto_enabled:
+            builder.row(KeyboardButton(text=MainMenuText.RU_AUTO.value))
         for location in settings_bot.vpn.standard_nodes():
             node = settings_bot.vpn.get(location)
-            buttons = []
             if node.amnezia_available:
-                buttons.append(
+                builder.add(
                     KeyboardButton(text=vpn_button_text(VPNBackend.AMNEZIA, location)),
                 )
-            if node.xray_available:
-                buttons.append(
-                    KeyboardButton(text=vpn_button_text(VPNBackend.XRAY, location))
-                )
-            if buttons:
-                builder.add(*buttons)
-        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому
-        # количество первых "одиночных" строк зависит от того, была ли
-        # добавлена кнопка `VPN Pro` (`PREMIUM` — всегда).
-        if remnawave_enabled:
-            builder.adjust(1, 1, 2)
-        else:
-            builder.adjust(1, 2)
+        # `adjust` переразмечает ВСЕ ранее добавленные кнопки, поэтому разметка
+        # считается, а не задаётся шаблоном: `PREMIUM` всегда своей строкой,
+        # панельные кнопки (`VPN Pro`, «RU авто») — одной общей, чтобы меню не
+        # росло вниз, дальше локации по две. Последнее число `adjust`
+        # повторяется на все оставшиеся кнопки.
+        panel_buttons = int(remnawave_enabled) + int(ru_auto_enabled)
+        builder.adjust(1, *([panel_buttons] if panel_buttons else []), 2)
     subscription_button_text = (
         MainMenuText.MY_SUBSCRIPTION.value
         if active_subscription
         else MainMenuText.GET_SUBSCRIPTION.value
     )
     builder.row(KeyboardButton(text=subscription_button_text))
-    # builder.row(KeyboardButton(text=MainMenuText.HELP.value))
     if user_telegram_id in settings_bot.core.admin_ids:
         builder.row(KeyboardButton(text=MainMenuText.ADMIN_PANEL.value))
     return builder.as_markup(

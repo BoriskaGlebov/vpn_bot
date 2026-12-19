@@ -68,14 +68,25 @@ port = 8089
 url = "vpn_bot"
 
 # === VPN SERVERS ===
-# Формат каждой секции: [base] → [xray] → [[xray.inbounds]]
+# Формат каждой секции: [base] → [proxy] (опционально)
 # premium = true  → нода доступна только премиум-пользователям
 # enabled = false → нода скрыта из бота, но остаётся в конфиге
+#
+# Как выдаётся локация, решают два поля — кода править не нужно:
+#   cascade_exit = "<выход>"  → конфиг выдаёт панель AWG-Router (HTTPS), клиент
+#                               подключается к РФ-входу, трафик уходит на этот выход;
+#   cascade_exit не задан     → прямая выдача по SSH в контейнер самой ноды (резерв:
+#                               работает, даже если панель недоступна);
+#   amnezia_enabled = false   → кнопки этой локации в боте нет вообще, но нода остаётся
+#                               настроенной — по ней всё ещё удаляются ранее выданные
+#                               конфиги и её можно вернуть одним полем.
+# Удаление выданного конфига идёт тем путём, которым он был выдан (по его `backend`
+# в БД), а не текущими настройками — иначе старые записи остались бы без отзыва доступа.
 
 # ── 🇩🇪  DE — Германия │ vps01 │ dev (бот) ────────────────────────────────
 # Сервер, на котором крутится бот — для него доступно локальное подключение
 [vpn.nodes.de]
-host = "vps01.boris-guard.pro"
+host = "vps01-awg.boris-guard.pro"
 username = "boris01"
 #container_old    = "amnezia-awg"
 container = "amnezia-awg2"
@@ -83,29 +94,12 @@ protocol_version = "v3"
 use_local = true
 location_prefix = "DE"
 flag = "🇩🇪"
+country = "Германия (Франкфурт)"
 enabled = true
 amnezia_enabled = true
-
-[vpn.nodes.de.xray]
-host = "vps01-sub.boris-guard.pro"
-panel_host = "vps01-panel.boris-guard.pro"
-panel_prefix = "panel-45gh65"
-subscription_prefix = "sub-45gh45"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2054
-name = "🇩🇪 | XHTTP Test"
-protocol = "vless_reality_xhttp"
-
-[[vpn.nodes.de.xray.inbounds]]
-port = 2055
-name = "🇩🇪 | TCP Reality Test"
-protocol = "vless_reality_tcp"
-
+# Выход этой локации в панели AWG-Router (см. [awgr]): можно указать имя из
+# панели, имя её интерфейса (awgr5) или внутренний id (u1a2b3c).
+cascade_exit = "GERMANY"
 
 # ── 🇧🇬  SOF — Болгария (София) │ vps03 │ premium ──────────────────────────
 [vpn.nodes.sof]
@@ -116,29 +110,39 @@ protocol_version = "v2"
 use_local = false
 location_prefix = "SOF"
 flag = "🇧🇬"
+country = "Болгария (София)"
 enabled = true
 amnezia_enabled = true
 premium = true
+cascade_exit = "SOFIA"
 
-[vpn.nodes.sof.xray]
-host = "x-ray-boriska.pro"
-panel_host = "vps03-panel.boris-guard.pro"
-panel_prefix = "panel-df06dg"
-subscription_prefix = "sub-dk-34gs"
-panel_port = 5443
-subscription_port = 2096
-username = "admin"
-enabled = true
+# ── 🇷🇺  RU — Россия │ vps09 │ РФ-вход каскада ────────────────────────────
+# Нода остаётся настроенной, но своей кнопки в боте больше не имеет
+# (enabled = false): это вход каскада ([awgr] entry_node), а доступ к нему
+# пользователь получает кнопкой «RU авто». Прежняя кнопка прямой выдачи смысла
+# не имела: панель управляет тем же контейнером и видела такой конфиг как
+# клиента «как у всех», то есть он всё равно шёл по её общим правилам.
+# Нода нужна здесь, чтобы знать protocol_version и container входа и чтобы
+# по SSH удалялись конфиги, выданные прямым путём раньше. Вернуть кнопку —
+# enabled = true (прямая выдача, резервный путь: панель при этом не нужна).
+[vpn.nodes.ru]
+host = "vps09-awg.boris-guard.pro"
+username = "boris09"
+#container_old    = "amnezia-awg"
+container = "amnezia-awg2"
+protocol_version = "v3"
+use_local = false
+location_prefix = "RU"
+flag = "🇷🇺"
+country = "Россия (Новосибирск)"
+enabled = false
+amnezia_enabled = true
 
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2054
-name = "🇧🇬 | XHTTP Test"
-protocol = "vless_reality_xhttp"
-
-[[vpn.nodes.sof.xray.inbounds]]
-port = 2055
-name = "🇧🇬 | TCP Reality Test"
-protocol = "vless_reality_tcp"
+# ── Выведенные из эксплуатации ноды ───────────────────────────────────────
+# Секция [vpn.legacy_nodes.<key>] нужна, только если нода выведена, а её
+# VPNConfig остались в БД — тогда админке нечем показать их страну. Сейчас
+# конфиги удаляются вместе с выводом ноды, поэтому секция пуста. Формат —
+# в README, раздел «Добавить или вывести VPN-ноду».
 
 # === REMNAWAVE ===
 [remnawave]
@@ -147,12 +151,15 @@ api_port = 443
 api_scheme = "https"
 api_prefix = "/api"
 enabled = true
+# Протоколы, раскатанные на серверах панели — пишутся в VPNConfig.protocol
+# при выдаче подписки (см. RemnawaveSettings.protocols, #442)
+protocols = ["vless_reality_tcp", "vless_reality_xhttp"]
 
 [remnawave.squads]
-admin = ["e64fe59d-e4f6-493f-9ed5-f63d836ea771"]
-standard = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37"]
-premium = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "43536187-6bab-4477-bf3f-44c31531118e"]
-founder = ["9f4ef83d-bea5-4801-abc6-19bfac67dd37", "0ee70061-5194-4f6a-91f7-18e6333510bf"]
+admin = ["fe098aa5-7e12-4501-9702-55dd3de245be"]
+standard = ["f2d0b6c0-38b7-494d-b0c8-8ba25388c77a"]
+premium = ["f2d0b6c0-38b7-494d-b0c8-8ba25388c77a", "feab9af1-6b61-433c-814e-66ce902409ca"]
+founder = ["f2d0b6c0-38b7-494d-b0c8-8ba25388c77a", "544d2f4e-f9a7-4154-9489-42823b48d20e"]
 
 [remnawave.tier_map]
 trial = "standard"
@@ -161,6 +168,47 @@ premium = "premium"
 founder = "founder"
 ultimate = "premium"
 admin = "admin"
+
+# === AWG-ROUTER (каскад) ===
+# Панель на РФ-входе: клиент подключается к vps09, а панель уводит его трафик
+# на выход (exit) нужной страны. Все четыре поля адреса читаются прямо из
+# строки браузера, которой вы открываете панель:
+#   https://panel.example.ru:8443/secret-path/
+#   ^^^^^  ^^^^^^^^^^^^^^^^^ ^^^^  ^^^^^^^^^^^
+#   scheme     api_url       port   base_path
+# base_path — это PANEL_BASE_PATH из окружения самой панели; под ним живут все
+# её адреса, включая /api/login. Пароль и TOTP-секрет — в .env (AWGR_*).
+# enabled=false, пока адрес и выходы не проставлены: с false бот просто
+# работает прямым путём, как раньше.
+[awgr]
+api_url = "vps09-awgpanel.boris-guard.pro"
+api_port = 2737
+api_scheme = "https"
+base_path = "1862f757f914"
+# Адрес РФ-входа в конфигах клиентов: домен, а не IP — при смене IP сервера
+# выданные конфиги продолжат работать. Должен быть среди адресов панели
+# («Сервер» → адрес для клиентов либо дополнительные адреса), сверяется на
+# старте бота.
+client_host = "vps09-awg.boris-guard.pro"
+# Ключ ноды в [vpn.nodes], на которой стоит панель — РФ-вход.
+entry_node = "ru"
+enabled = true
+
+# Кнопка «🇷🇺 RU авто»: конфиг РФ-входа без выбора страны — выход подбирает
+# балансировщик панели среди группы, доступной тарифу. Выходы указываются так
+# же, как cascade_exit (имя из панели, имя интерфейса или id). Пустая секция
+# [awgr.tier_exits] — кнопки нет.
+[awgr.tier_exits]
+standard = ["GERMANY"]
+premium = ["GERMANY", "SOFIA"]
+
+[awgr.tier_map]
+trial = "standard"
+standard = "standard"
+premium = "premium"
+founder = "premium"
+ultimate = "premium"
+admin = "premium"
 
 # === DB ===
 [db]

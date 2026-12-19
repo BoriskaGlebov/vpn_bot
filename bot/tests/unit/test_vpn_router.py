@@ -6,6 +6,7 @@ from bot.core.config import settings_bot
 from bot.subscription.router import SubscriptionStates
 from bot.users.utils.text_generator import vpn_button_text
 from bot.vpn.router import VPNRouter
+from bot.vpn.services import VPNService
 from shared.enums.vpn_enum import VPNBackend
 
 # Ключ ноды не фиксирован ("main"/"de"/...) — берём любую реально
@@ -42,7 +43,11 @@ def user(tg_user):
 def router(fake_bot, fake_logger, mocker, fake_redis):
     # bot = mocker.AsyncMock()
     # logger = mocker.MagicMock()
-    vpn_service = mocker.AsyncMock()
+    vpn_service = mocker.AsyncMock(spec=VPNService)
+    # Метод синхронный, а AsyncMock по умолчанию делает корутиной каждый
+    # атрибут: без spec+явного значения роутер считал бы каскад включённым у
+    # любой ноды (корутина — не None).
+    vpn_service.cascade_exit_for = mocker.Mock(return_value=None)
     subscription_service = mocker.AsyncMock()
     user_adapter = mocker.AsyncMock()
     # redis = mocker.AsyncMock()
@@ -115,6 +120,87 @@ async def test_get_config_amnezia_wg_success(
 
 
 @pytest.mark.asyncio
+async def test_get_config_cascade_when_node_has_exit(mocker, router, message, state):
+    """У ноды задан `cascade_exit` — конфиг берётся у панели, SSH не трогаем."""
+    router.redis.set.return_value = True
+    router.vpn_service.cascade_exit_for.return_value = "GERMANY"
+    router.vpn_service.generate_cascade_config.return_value = (
+        Path("/tmp/WGDEabc.conf"),
+        Path("/tmp/VPNDEabc.vpn"),
+        Path("/tmp/QRDEabc.png"),
+        "PUBKEY",
+    )
+    message.answer_media_group = mocker.AsyncMock()
+    message.answer_photo = mocker.AsyncMock()
+    mocker.patch("pathlib.Path.unlink")
+
+    await router.get_config_amnezia_wg(
+        message=message, state=state, location=STANDARD_LOCATION
+    )
+
+    router.vpn_service.generate_cascade_config.assert_awaited_once()
+    router.vpn_service.generate_user_config.assert_not_awaited()
+    assert (
+        router.vpn_service.generate_cascade_config.await_args.kwargs["node_name"]
+        == STANDARD_LOCATION
+    )
+    message.answer_media_group.assert_awaited_once()
+    message.answer_photo.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cascade_lock_key_is_per_location(mocker, router, message, state):
+    """Ключ лока у каскада свой на локацию: вторая страна не ждёт первую."""
+    router.redis.set.return_value = True
+    router.vpn_service.cascade_exit_for.return_value = "GERMANY"
+    router.vpn_service.generate_cascade_config.return_value = (
+        Path("/tmp/WGDEabc.conf"),
+        Path("/tmp/VPNDEabc.vpn"),
+        Path("/tmp/QRDEabc.png"),
+        "PUBKEY",
+    )
+    message.answer_media_group = mocker.AsyncMock()
+    message.answer_photo = mocker.AsyncMock()
+    mocker.patch("pathlib.Path.unlink")
+
+    await router.get_config_amnezia_wg(
+        message=message, state=state, location=STANDARD_LOCATION
+    )
+
+    assert (
+        router.redis.set.await_args.kwargs["key"]
+        == f"vpn:config:{message.from_user.id}:awgr:{STANDARD_LOCATION}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_config_ru_auto_uses_own_lock_and_service_path(
+    mocker, router, message, state
+):
+    """«RU авто» идёт своим путём и своим локом — не мешает кнопкам локаций."""
+    router.redis.set.return_value = True
+    router.vpn_service.generate_ru_auto_config.return_value = (
+        Path("/tmp/WGRUabc.conf"),
+        Path("/tmp/VPNRUabc.vpn"),
+        Path("/tmp/QRRUabc.png"),
+        "PUBKEY",
+    )
+    message.answer_media_group = mocker.AsyncMock()
+    message.answer_photo = mocker.AsyncMock()
+    mocker.patch("pathlib.Path.unlink")
+
+    await router.get_config_ru_auto(message=message, state=state)
+
+    router.vpn_service.generate_ru_auto_config.assert_awaited_once()
+    router.vpn_service.generate_cascade_config.assert_not_awaited()
+    assert (
+        router.redis.set.await_args.kwargs["key"]
+        == f"vpn:config:{message.from_user.id}:awgr:ru_auto"
+    )
+    message.answer_media_group.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_location_flag_reaches_handler_via_real_dispatch(
     mocker, router, make_fake_message, state
 ):
@@ -152,43 +238,12 @@ async def test_location_flag_reaches_handler_via_real_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_three_x_ui_locations_sends_locations(mocker, router, message):
+async def test_premium_locations_sends_locations(mocker, router, message):
     message.answer = mocker.AsyncMock()
 
-    await router.three_x_ui_locations(message=message)
+    await router.premium_locations(message=message)
 
     message.answer.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_generate_subscription_success(
-    mocker,
-    router,
-    message,
-    state,
-):
-    message.answer = mocker.AsyncMock()
-
-    router.vpn_service.generate_xray_subscription = mocker.AsyncMock(
-        return_value="https://subscription.url",
-    )
-
-    await router.generate_subscription(
-        message=message,
-        state=state,
-        location="fi",
-    )
-
-    state.clear.assert_awaited_once()
-
-    router.vpn_service.generate_xray_subscription.assert_awaited_once()
-
-    kwargs = router.vpn_service.generate_xray_subscription.await_args.kwargs
-
-    assert kwargs["location"] == "fi"
-    assert kwargs["tg_user"].id == 123
-
-    assert message.answer.await_count == 2
 
 
 @pytest.mark.asyncio

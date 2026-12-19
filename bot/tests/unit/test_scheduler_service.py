@@ -22,8 +22,8 @@ from bot.scheduler.schemas import (
     UserNotifyEventSchema,
 )
 from bot.scheduler.services import SchedulerBotService
+from bot.vpn.services import ssh_lock
 from bot.vpn.utils.amnezia_wg import AsyncSSHClientWG
-from bot.vpn.utils.x_ray_config import XRayRegistry
 from shared.enums.vpn_enum import VPNBackend
 
 
@@ -31,37 +31,13 @@ from shared.enums.vpn_enum import VPNBackend
 def service():
     adapter = AsyncMock()
     vpn_adapter = AsyncMock()
-    xray_adapter = AsyncMock()
-    xray_adapter.delete_config = AsyncMock(return_value=True)
-
-    xray_registry = MagicMock()
-    xray_registry.get.return_value = xray_adapter
-    # По умолчанию нода "неизвестна" — тесты без явного node_name должны
-    # попадать в старую ветку с перебором ALL_LOCATIONS, как раньше.
-    xray_registry.get_optional.return_value = None
     bot = AsyncMock(spec=Bot)
 
     return SchedulerBotService(
         adapter=adapter,
         bot=bot,
         vpn_adapter=vpn_adapter,
-        xray_registry=xray_registry,
     )
-
-
-@pytest.fixture
-def live_node(monkeypatch):
-    """Справочник нод отдаёт живую ноду — тест не зависит от app_config*.toml.
-
-    Без подмены `settings_bot.vpn.get_optional` тесты удаления читают
-    реальный конфиг стадии и падают, как только у ноды с тем же именем
-    выставят `decommissioned`/`enabled=false` (#374).
-    """
-    node = MagicMock()
-    node.xray.decommissioned = False
-    node.xray.enabled = True
-    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
-    return node
 
 
 @pytest.fixture
@@ -264,30 +240,6 @@ async def test_delete_from_ssh_not_found(service, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fallback_delete_3xui(service):
-    cfg = MagicMock()
-    cfg.config_ids = ["id1", "id2"]
-    adapter = AsyncMock()
-    adapter.delete_config = AsyncMock(return_value=True)
-    service.xray_registry.get_optional.return_value = adapter
-    service.xray_registry.get.return_value = adapter
-
-    await service._fallback_delete_3xui(cfg)
-
-    assert adapter.delete_config.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_delete_from_ssh_known_xray_backend_skips_ssh(service):
-    """backend="xray" известен заранее — SSH вообще не пробуем."""
-    cfg = MagicMock(pub_key="key", file_name="file", backend="xray", node_name="sof")
-
-    result = await service._delete_from_ssh(cfg)
-
-    assert result == DeleteStatus.NOT_FOUND
-
-
-@pytest.mark.asyncio
 async def test_delete_from_ssh_known_node_name_used_directly(
     service, mocker, monkeypatch
 ):
@@ -306,111 +258,17 @@ async def test_delete_from_ssh_known_node_name_used_directly(
 
 
 @pytest.mark.asyncio
-async def test_fallback_delete_3xui_known_node_name_used_directly(service, live_node):
-    """node_name известен и адаптер для него найден — обращаемся только к нему."""
-    cfg = MagicMock()
-    cfg.node_name = "node-a"
-    cfg.config_ids = ["id1", "id2"]
-
-    known_adapter = AsyncMock()
-    known_adapter.delete_config = AsyncMock(return_value=True)
-    service.xray_registry.get_optional.return_value = known_adapter
-    service.xray_registry.get.return_value = known_adapter
-
-    result = await service._fallback_delete_3xui(cfg)
-
-    assert result == DeleteStatus.DELETED
-    service.xray_registry.get_optional.assert_any_call("node-a")
-    assert known_adapter.delete_config.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_fallback_delete_3xui_decommissioned_returns_not_found(
-    service, monkeypatch
-):
-    """Нода decommissioned -> NOT_FOUND, к адаптерам не обращаемся (панель мертва, чистим БД).
-
-    #374: подстраховка на случай, если клиентов на погашенной панели забыли
-    удалить вручную — запись спокойно уходит из БД, без обращения к панели.
-    """
-    cfg = MagicMock()
-    cfg.node_name = "de"
-    cfg.config_ids = ["id1"]
-    node = MagicMock()
-    node.xray.decommissioned = True
-    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
-
-    result = await service._fallback_delete_3xui(cfg)
-
-    assert result == DeleteStatus.NOT_FOUND
-    service.xray_registry.get_optional.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_fallback_delete_3xui_disabled_not_decommissioned_returns_error(
-    service, monkeypatch
-):
-    """Нода без адаптера, но НЕ decommissioned -> ERROR (запись держим, панель могла остаться живой).
-
-    #374: удалять вслепую нельзя — конфиг может быть ещё жив на выключенной,
-    но не выведенной из эксплуатации панели. ERROR заставит вызывающий код
-    сохранить запись и уведомить админа.
-    """
-    cfg = MagicMock()
-    cfg.node_name = "de"
-    cfg.config_ids = ["id1"]
-    node = MagicMock()
-    node.xray.decommissioned = False
-    node.xray.enabled = False
-    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: node)
-    service.xray_registry.get_optional.return_value = None
-
-    result = await service._fallback_delete_3xui(cfg)
-
-    assert result == DeleteStatus.ERROR
-
-
-@pytest.mark.asyncio
-async def test_fallback_delete_3xui_unknown_node_cleaned_not_errored(
-    service, monkeypatch
-):
-    """node_name не в конфиге (нода удалена) -> перебор живых адаптеров -> NOT_FOUND, запись чистится.
-
-    Регрессия a0399e1: раньше «node_name задан, адаптера нет» давало ERROR и
-    запись не удалялась ни у кого, чья нода выпала из реестра. Теперь ERROR —
-    только для нод, явно выключенных в конфиге (xray.enabled=false).
-    """
-    cfg = MagicMock()
-    cfg.node_name = "gone"
-    cfg.config_ids = ["id1"]
-    # Ноды нет в конфиге вообще → settings_bot.vpn.get_optional вернёт None.
-    monkeypatch.setattr(type(settings_bot.vpn), "get_optional", lambda self, name: None)
-    service.xray_registry.get_optional.return_value = None  # и адаптеров нет
-
-    result = await service._fallback_delete_3xui(cfg)
-
-    assert result == DeleteStatus.NOT_FOUND
-
-
-@pytest.mark.asyncio
-async def test_trigger_config_deletion_both_backends_error_notifies_admins(
-    service, mocker
-):
-    """SSH и fallback-3x-ui оба вернули ERROR — конфиг не удаляется из БД.
+async def test_trigger_config_deletion_ssh_error_notifies_admins(service, mocker):
+    """SSH вернул ERROR — конфиг не удаляется из БД.
 
     Запись в БД намеренно не трогается (конфиг может реально существовать на
-    одном из серверов, следующий прогон планировщика попробует снова) —
-    админы получают уведомление через _notify_deletion_failed.
+    одной из нод, следующий прогон планировщика попробует снова) — админы
+    получают уведомление через _notify_deletion_failed.
     """
     cfg = DeletedVPNConfigSchema(file_name="conf1.conf", pub_key="key1")
 
     mocker.patch.object(
         service, "_delete_from_ssh", new=AsyncMock(return_value=DeleteStatus.ERROR)
-    )
-    mocker.patch.object(
-        service,
-        "_fallback_delete_3xui",
-        new=AsyncMock(return_value=DeleteStatus.ERROR),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
     mock_notify = mocker.patch.object(
@@ -425,57 +283,13 @@ async def test_trigger_config_deletion_both_backends_error_notifies_admins(
 
 
 @pytest.mark.asyncio
-async def test_trigger_config_deletion_ssh_error_xray_not_found_still_notifies(
-    service, mocker
-):
-    """SSH ERROR + fallback NOT_FOUND — не тот же случай, что "оба NOT_FOUND".
-
-    Штатное "нигде не найдено, значит нечего удалять" срабатывает только
-    если ОБА бэкенда согласны (NOT_FOUND, NOT_FOUND) — см. соседний тест
-    test_check_all_with_delete_event для успешного сценария. Если SSH
-    реально упал с ошибкой, а не просто "не нашёл", это не тот случай —
-    считается отказом и уходит на уведомление админов, а не тихую очистку БД.
-    """
-    cfg = DeletedVPNConfigSchema(file_name="conf1.conf", pub_key="key1")
-
-    mocker.patch.object(
-        service, "_delete_from_ssh", new=AsyncMock(return_value=DeleteStatus.ERROR)
-    )
-    mocker.patch.object(
-        service,
-        "_fallback_delete_3xui",
-        new=AsyncMock(return_value=DeleteStatus.NOT_FOUND),
-    )
-    mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
-    mock_notify = mocker.patch.object(
-        service, "_notify_deletion_failed", new=AsyncMock()
-    )
-
-    count = await service._trigger_config_deletion(tg_id=123, configs=[cfg])
-
-    assert count == 0
-    mock_delete_db.assert_not_called()
-    mock_notify.assert_awaited_once_with(cfg)
-
-
-@pytest.mark.asyncio
-async def test_trigger_config_deletion_both_not_found_cleans_up_db(service, mocker):
-    """SSH и fallback оба NOT_FOUND — конфиг нигде не существует, чистим БД.
-
-    В отличие от двух тестов выше (реальная ошибка на одном из бэкендов) —
-    здесь оба backend'а согласны, что удалять нечего, поэтому запись в БД
-    удаляется, а не остаётся висеть до следующего прогона.
-    """
+async def test_trigger_config_deletion_ssh_not_found_cleans_up_db(service, mocker):
+    """SSH вернул NOT_FOUND — конфиг нигде не существует, чистим БД."""
     cfg = DeletedVPNConfigSchema(file_name="conf1.conf", pub_key="key1")
 
     mocker.patch.object(
         service,
         "_delete_from_ssh",
-        new=AsyncMock(return_value=DeleteStatus.NOT_FOUND),
-    )
-    mocker.patch.object(
-        service,
-        "_fallback_delete_3xui",
         new=AsyncMock(return_value=DeleteStatus.NOT_FOUND),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -491,79 +305,71 @@ async def test_trigger_config_deletion_both_not_found_cleans_up_db(service, mock
 
 
 @pytest.mark.asyncio
-async def test_fallback_delete_3xui_no_config_ids(service):
-    """`config_ids=None` — это не XRay-конфиг (WG-ключ в pub_key), не 3x-ui.
-
-    После миграции `1a242e081dff` (backfill #270) `config_ids` заполнен для
-    всех реальных XRay-записей — `None` однозначно значит "не XRay", без
-    обращения к `xray_registry`/`adapter.delete_config`. Результат —
-    детерминированный NOT_FOUND (а не ERROR), чтобы `_trigger_config_deletion`
-    корректно удалил запись из БД, а не слал ложное уведомление об ошибке.
-    """
-    cfg = MagicMock(node_name=None, config_ids=None)
-
-    result = await service._fallback_delete_3xui(cfg)
-
-    assert result == DeleteStatus.NOT_FOUND
-    service.xray_registry.get.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_delete_from_remnawave_disabled_integration_returns_error(service):
+async def test_delete_from_panel_disabled_integration_returns_error(service):
     """remnawave=None -> ERROR, подтвердить удаление на панели нечем."""
     service.remnawave = None
-    cfg = MagicMock(config_ids=["42"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.ERROR
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_empty_config_ids_returns_not_found(service):
+async def test_delete_from_panel_empty_config_ids_returns_not_found(service):
     """config_ids пуст/None -> NOT_FOUND, удалять нечего."""
     service.remnawave = AsyncMock()
-    cfg = MagicMock(config_ids=[], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=[], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.NOT_FOUND
     service.remnawave.delete_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_all_deleted_returns_deleted(service):
+async def test_delete_from_panel_all_deleted_returns_deleted(service):
     """Все delete_config вернули True -> DELETED."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.return_value = True
-    cfg = MagicMock(config_ids=["42", "43"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42", "43"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.DELETED
     assert service.remnawave.delete_config.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_none_found_returns_not_found(service):
+async def test_delete_from_panel_none_found_returns_not_found(service):
     """Все delete_config вернули False -> NOT_FOUND."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.return_value = False
-    cfg = MagicMock(config_ids=["42", "43"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42", "43"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.NOT_FOUND
 
 
 @pytest.mark.asyncio
-async def test_delete_from_remnawave_panel_error_returns_error(service):
+async def test_delete_from_panel_panel_error_returns_error(service):
     """delete_config кинул PanelError -> ERROR."""
     service.remnawave = AsyncMock()
     service.remnawave.delete_config.side_effect = PanelError("boom")
-    cfg = MagicMock(config_ids=["42"], file_name="rw_user_123")
+    cfg = MagicMock(
+        config_ids=["42"], file_name="rw_user_123", backend=VPNBackend.REMNAWAVE
+    )
 
-    result = await service._delete_from_remnawave(cfg)
+    result = await service._delete_from_panel(cfg)
 
     assert result == DeleteStatus.ERROR
 
@@ -580,7 +386,7 @@ async def test_trigger_config_deletion_remnawave_deleted_cleans_db_skips_ssh(
     )
     mocker.patch.object(
         service,
-        "_delete_from_remnawave",
+        "_delete_from_panel",
         new=AsyncMock(return_value=DeleteStatus.DELETED),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -609,7 +415,7 @@ async def test_trigger_config_deletion_remnawave_error_notifies_skips_db(
     )
     mocker.patch.object(
         service,
-        "_delete_from_remnawave",
+        "_delete_from_panel",
         new=AsyncMock(return_value=DeleteStatus.ERROR),
     )
     mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
@@ -788,3 +594,100 @@ async def test_check_all_with_delete_event_multiple_configs_keep_own_reason(
         and "Нода/сервер выведен из эксплуатации" in text
         for text in sent_texts
     )
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_remnawave_does_not_hold_ssh_lock(
+    service, mocker
+):
+    """Удаление на панели Remnawave идёт по HTTP и ssh_lock не держит (#430)."""
+    lock_states = []
+
+    async def remember_lock_state(cfg):
+        lock_states.append(ssh_lock.locked())
+        return DeleteStatus.DELETED
+
+    cfg = MagicMock(
+        backend=VPNBackend.REMNAWAVE, config_ids=["42"], file_name="rw_user_123"
+    )
+    mocker.patch.object(
+        service,
+        "_delete_from_panel",
+        new=AsyncMock(side_effect=remember_lock_state),
+    )
+    mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+
+    await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert lock_states == [False]
+    assert not ssh_lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_ssh_branch_still_holds_ssh_lock(service, mocker):
+    """SSH-ветка по-прежнему под ssh_lock — лок охраняет именно доступ к нодам."""
+    lock_states = []
+
+    async def remember_lock_state(cfg):
+        lock_states.append(ssh_lock.locked())
+        return DeleteStatus.DELETED
+
+    cfg = MagicMock(backend=VPNBackend.AMNEZIA, config_ids=None, file_name="wg.conf")
+    mocker.patch.object(
+        service, "_delete_from_ssh", new=AsyncMock(side_effect=remember_lock_state)
+    )
+    mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+
+    await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert lock_states == [True]
+    assert not ssh_lock.locked()
+
+
+# --- каскад AWG-Router -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_from_panel_routes_cascade_to_awgr(service):
+    """Каскадный конфиг удаляется на панели AWG-Router, Remnawave не трогаем."""
+    service.remnawave = AsyncMock()
+    service.awgr = AsyncMock()
+    service.awgr.delete_config.return_value = True
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    result = await service._delete_from_panel(cfg)
+
+    assert result == DeleteStatus.DELETED
+    service.awgr.delete_config.assert_awaited_once_with(config_id="PUBKEY")
+    service.remnawave.delete_config.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_from_panel_cascade_disabled_returns_error(service):
+    """Каскад выключен — удаление не подтверждено, запись в БД не трогаем."""
+    service.awgr = None
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    assert await service._delete_from_panel(cfg) == DeleteStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_trigger_config_deletion_cascade_skips_ssh(service, mocker):
+    """Истёкшая подписка: каскадный конфиг чистится через панель, без SSH."""
+    service.awgr = AsyncMock()
+    service.awgr.delete_config.return_value = True
+    mock_delete_db = mocker.patch.object(service, "_delete_from_db", new=AsyncMock())
+    mock_ssh = mocker.patch.object(service, "_delete_from_ssh", new=AsyncMock())
+    cfg = MagicMock(
+        config_ids=["PUBKEY"], file_name="WGDEabc.conf", backend=VPNBackend.AWGR
+    )
+
+    count = await service._trigger_config_deletion(tg_id=123, configs=[cfg])
+
+    assert count == 1
+    mock_delete_db.assert_awaited_once_with(cfg)
+    mock_ssh.assert_not_called()

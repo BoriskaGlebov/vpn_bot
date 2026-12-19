@@ -12,6 +12,7 @@ from shared.config.app_config import (
 )
 from shared.config.db_config import PostgresSettings
 from shared.config.logger_config import LoggerConfig
+from shared.vpn.locations import NodeDisplay, extract_node_display
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -61,7 +62,7 @@ class SettingsAPI(SettingsCommon):
 
     Attributes
         core (SettingsApp):
-            Основные настройки приложения (бизнес-логика, бот, XRay, прокси и т.д.).
+            Основные настройки приложения (бизнес-логика, бот, прокси и т.д.).
 
         db (PostgresSettings):
             Конфигурация подключения к PostgreSQL базе данных.
@@ -105,6 +106,13 @@ class SettingsAPI(SettingsCommon):
             что секция `[vpn.nodes]` не задана (тесты, локальный минимальный
             конфиг) — в таком случае валидация пропускается.
 
+        vpn_node_display (dict[str, NodeDisplay]):
+            Отображение нод (флаг, страна, префикс) из секций `[vpn.nodes]` и
+            `[vpn.legacy_nodes]` того же конфига. Заполняется тем же
+            `model_validator`, что и `vpn_node_names`. Используется для
+            колонки «Страна» в админке (`api/vpn/locations.py`) — раньше флаг
+            и страна были продублированы картами в коде (#441).
+
     """
 
     core: SettingsApp = Field(default_factory=SettingsApp)
@@ -117,15 +125,19 @@ class SettingsAPI(SettingsCommon):
     admin_panel_user: str = "admin"
     admin_panel_password_hash: SecretStr = SecretStr("")
     vpn_node_names: frozenset[str] = frozenset()
+    vpn_node_display: dict[str, NodeDisplay] = {}
 
     @model_validator(mode="before")
     @classmethod
-    def _extract_vpn_node_names(cls, values: Any) -> Any:
-        """Извлекает имена нод из секции vpn.nodes до discarding extra-ключей."""
+    def _extract_vpn_node_metadata(cls, values: Any) -> Any:
+        """Извлекает имена и отображение нод из секций vpn.* до отбрасывания extra-ключей."""
         if isinstance(values, dict):
             nodes: dict[str, Any] = values.get("vpn", {}).get("nodes", {})
             if nodes:
                 values.setdefault("vpn_node_names", frozenset(nodes.keys()))
+            display = extract_node_display(values)
+            if display:
+                values.setdefault("vpn_node_display", display)
         return values
 
 

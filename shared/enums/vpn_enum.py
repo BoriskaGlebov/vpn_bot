@@ -4,19 +4,22 @@ from enum import StrEnum
 class VPNBackend(StrEnum):
     """Бэкенд, которым обслуживается конфигурация.
 
-    Определяет, какой адаптер (SSH-клиент Amnezia или ThreeXUIAdapter)
+    Определяет, какой адаптер (SSH-клиент Amnezia или адаптер панели)
     нужно использовать для продления/удаления конфига.
 
     Attributes
         AMNEZIA: WireGuard/AmneziaWG, управление через SSH.
-        XRAY: XRay/VLESS через панель 3x-ui.
         REMNAWAVE: Remnawave, управление через панель Remnawave.
+        AWGR: AmneziaWG через каскад — клиент подключается к РФ-входу, а
+            панель AWG-Router уводит его трафик на выход нужной страны.
+            Управление через HTTP API панели, единица доступа — её клиент
+            (публичный ключ WireGuard).
 
     """
 
     AMNEZIA = "amnezia"
-    XRAY = "xray"
     REMNAWAVE = "remnawave"
+    AWGR = "awgr"
 
 
 class VPNProtocol(StrEnum):
@@ -34,7 +37,9 @@ class VPNProtocol(StrEnum):
         WG_V3: AmneziaWG, третья версия протокола.
         VLESS_REALITY_TCP: VLESS Reality поверх TCP (с flow xtls-rprx-vision).
         VLESS_REALITY_XHTTP: VLESS Reality поверх XHTTP (без flow).
-        REMNAWAVE_SUB: Подписка Remnawave (ссылка на панель Remnawave).
+            Протоколы VLESS остались и после вывода 3x-ui: на серверах
+            Remnawave те же самые, набор задаётся в `[remnawave] protocols`
+            (#442).
 
     """
 
@@ -43,7 +48,6 @@ class VPNProtocol(StrEnum):
     WG_V3 = "wg_v3"
     VLESS_REALITY_TCP = "vless_reality_tcp"
     VLESS_REALITY_XHTTP = "vless_reality_xhttp"
-    REMNAWAVE_SUB = "remnawave_sub"
 
     @classmethod
     def for_wg(cls, protocol_version: str) -> "VPNProtocol":

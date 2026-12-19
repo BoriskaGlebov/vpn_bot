@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api.app_error.base_error import BotChannelUnavailableError, VPNRevokeFailedError
+from api.core.config import settings_api
 from api.users.models import User
 from api.vpn.admin import (
     VPNConfigAdmin,
@@ -13,8 +14,10 @@ from api.vpn.admin import (
     format_node_name,
     format_protocol,
 )
+from api.vpn.locations import REMNAWAVE_LOCATION
 from api.vpn.models import VPNConfig, VPNConfigStatus
-from shared.enums.vpn_enum import VPNRevokeStatus
+from shared.enums.vpn_enum import VPNBackend, VPNRevokeStatus
+from shared.vpn.locations import NodeDisplay
 
 
 def make_config(**overrides: object) -> VPNConfig:
@@ -77,13 +80,52 @@ async def test_on_model_delete_propagates_unconfirmed_revoke(admin, monkeypatch,
         await admin.on_model_delete(config, request=None)
 
 
-def test_country_property_resolves_from_node_name():
-    """#383: страна — вычисляемое свойство, а не колонка в БД."""
-    assert make_config(node_name="fr").country == "🇫🇷 Франция (Париж)"
+def test_location_property_resolves_from_node_name(monkeypatch):
+    """#383: локация — вычисляемое свойство, а не колонка в БД.
+
+    Карта нод подменяется: тест проверяет связку свойства с резолвом, а не
+    то, какие ноды лежат в конфиге текущей стадии.
+    """
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"fr": NodeDisplay(flag="🇫🇷", country="Франция (Париж)")},
+    )
+
+    assert make_config(node_name="fr").location == "🇫🇷 Франция (Париж)"
 
 
-def test_country_property_unknown_node_is_safe_default():
-    assert make_config(node_name="unknown").country == "—"
+def test_location_property_unknown_node_is_safe_default():
+    assert make_config(node_name="unknown").location == "—"
+
+
+def test_location_property_remnawave_without_node_returns_all_locations():
+    """#442: у Remnawave нет ноды — вместо прочерка «все локации», не заглушка."""
+    config = make_config(backend=VPNBackend.REMNAWAVE, node_name=None)
+    assert config.location == REMNAWAVE_LOCATION
+
+
+def test_location_property_cascade_shows_country_of_exit(monkeypatch):
+    """У каскадного конфига нода есть — показываем страну её выхода, не «все локации».
+
+    Подписка Remnawave покрывает сразу несколько стран, а каскадный конфиг
+    выдан на конкретную локацию (`node_name`), и в админке должна стоять она.
+    """
+    monkeypatch.setattr(
+        settings_api,
+        "vpn_node_display",
+        {"de": NodeDisplay(flag="🇩🇪", country="Германия (Франкфурт)")},
+    )
+    config = make_config(backend=VPNBackend.AWGR, node_name="de")
+
+    assert config.location == "🇩🇪 Германия (Франкфурт)"
+
+
+def test_format_backend_cascade_has_its_own_badge():
+    """Каскад отличим от прямой AmneziaWG в списке конфигов."""
+    markup = str(format_backend(make_config(backend=VPNBackend.AWGR), "backend"))
+
+    assert "каскад" in markup
 
 
 def test_format_node_name_missing_value():
@@ -91,8 +133,14 @@ def test_format_node_name_missing_value():
 
 
 def test_format_backend_known_value_renders_badge():
-    markup = format_backend(make_config(backend="xray"), "backend")
-    assert "XRay/VLESS" in str(markup)
+    markup = format_backend(make_config(backend="remnawave"), "backend")
+    assert "Remnawave" in str(markup)
+
+
+def test_format_backend_unknown_value_shown_as_is():
+    """Бэкенд вне `VPN_BACKEND_LABELS` показывается как есть, а не падает."""
+    markup = format_backend(make_config(backend="legacy-backend"), "backend")
+    assert "legacy-backend" in str(markup)
 
 
 def test_format_backend_missing_value():
@@ -105,7 +153,7 @@ def test_format_protocol_single_value_uses_human_label():
 
 
 def test_format_protocol_multiple_values_are_comma_separated():
-    """XRay-подписка хранит несколько inbound-протоколов через запятую."""
+    """Подписка панели хранит несколько протоколов через запятую."""
     config = make_config(protocol="vless_reality_tcp,vless_reality_xhttp")
     assert (
         format_protocol(config, "protocol") == "VLESS Reality TCP, VLESS Reality XHTTP"

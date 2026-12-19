@@ -1,16 +1,25 @@
 [tool.poetry]
-name = "vpn-bot"
-version = "0.1.0"
-description = ""
-authors = ["BoriskaGlebov <boristheblade.glebov@yandex.ru>"]
-readme = "README.md"
+# Репозиторий — не пакет: три сервиса запускаются как скрипты, каталога
+# `vpn_bot/` нет. Без package-mode Poetry 2.x пытается собрать корневой проект
+# и падает ("No file/folder found for package vpn-bot") у всех, кто зовёт
+# `poetry install` без `--no-root`. Остальная метадата (name/version/authors)
+# при package-mode = false не нужна и только ругалась как устаревшая в
+# `poetry check` — её место в [project] по PEP 621, а описывать нечего.
+package-mode = false
 
 
 [tool.poetry.dependencies]
-python = "^3.12"
+# Не "^3.12": тот означает <4.0, то есть заявляет поддержку и 3.16+, которых
+# ещё нет. Из-за этого Poetry отбрасывал любой пакет с честным верхним
+# потолком (aiogram 3.32+ требует <3.16) и молча держал aiogram на 3.22,
+# а тот тянул за собой pydantic <2.12 и aiohttp <3.13 — версии без колёс
+# под cp314, из-за чего CI падал на Python 3.14.
+python = ">=3.12,<3.16"
 poetry-core = "^2.1.3"
 sqlalchemy = "^2.0.43"
-asyncpg = "^0.30.0"
+# 0.31.0 — первая версия с колёсами под cp314; на 0.30 Python 3.14 собирал бы
+# пакет из исходников (нужен gcc) и падал.
+asyncpg = "^0.32.0"
 psycopg2-binary = "^2.9.10"
 alembic = "^1.16.5"
 uvicorn = "^0.35.0"
@@ -40,6 +49,9 @@ langchain-postgres = "^0.0.17"
 tenacity = "^9.1.4"
 asyncio = "^4.0.0"
 qrcode = {extras = ["pil"], version = "^8.2"}
+# Коды TOTP для входа в панель AWG-Router: 2FA на ней можно оставить
+# включённой, бот присылает код вместе с паролем.
+pyotp = "^2.9.0"
 
 
 
@@ -118,9 +130,14 @@ select = ["E", "F", "W", "C", "D", "T"]
 fix = true
 
 [tool.pydocstyle]
-convention = "google"
-#exclude = ["tests/*",]  # Исключить тесты из проверки
-#ignore = ["D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+# Настройки раньше жили в двух местах и расходились: здесь стоял
+# convention = "google", а pre-commit передавал свой --ignore=... аргументом,
+# который convention полностью перекрывает. Теперь источник один — эта секция,
+# а pre-commit и CI зовут голый `pydocstyle .`.
+# ignore и convention взаимоисключающи, поэтому коды перечислены явно.
+ignore = ["D100", "D104", "D107", "D203", "D213", "D407"]
+# Тесты и миграции не проверяем — как в исключениях ruff и mypy.
+match_dir = "^(?!tests$|migrations$|venv$|htmlcov$|\\.).*"
 
 [tool.mypy]
 exclude = [
@@ -135,9 +152,12 @@ exclude = [
     "^api/migrations/",
     "^api/tests/",
 ]
+# sqlalchemy.ext.mypy.plugin не указан намеренно: SQLAlchemy объявила его
+# устаревшим в 2.0 и удалила в 2.1 (ModuleNotFoundError при импорте). Он и не
+# нужен — модели описаны нативным стилем Mapped[...]/mapped_column(...),
+# который mypy понимает без плагина.
 plugins = [
     "pydantic.mypy",
-    "sqlalchemy.ext.mypy.plugin"
 ]
 follow_imports = "silent"
 warn_redundant_casts = true

@@ -14,7 +14,6 @@ from api.subscription.models import DEVICE_LIMITS
 from api.users.models import User
 from api.vpn.models import VPNConfig, VPNConfigStatus
 from api.vpn.schemas import SVPNUserConfigsFilter
-from shared.enums.vpn_enum import VPNBackend
 
 
 @dataclass(frozen=True)
@@ -96,9 +95,9 @@ class VPNConfigDAO(BaseDAO[VPNConfig]):
             file_name (str): Название файла конфигурации.
             pub_key (str): Публичный ключ пользователя.
             node_name (str | None): Имя ноды/локации.
-            backend (str | None): Бэкенд конфига ("amnezia" | "xray").
+            backend (str | None): Бэкенд конфига ("amnezia" | "remnawave").
             protocol (str | None): Конкретный протокол/версия внутри бэкенда.
-            config_ids (list[str] | None): Для XRay — uuid клиентов на панели.
+            config_ids (list[str] | None): Идентификаторы на панели.
 
         Raises
             SubscriptionNotFoundError: Если у пользователя нет активной подписки.
@@ -113,9 +112,7 @@ class VPNConfigDAO(BaseDAO[VPNConfig]):
         )
         try:
             status = await cls.get_limit_status(session=session, user=user)
-            # TODO(#426): временный обход слотового лимита для Remnawave на
-            # период переезда — убрать после вывода 3x-ui/Amnezia-нод.
-            if backend != VPNBackend.REMNAWAVE and not status.can_add:
+            if not status.can_add:
                 # Ожидаемое бизнес-ограничение (превышен лимит устройств),
                 # а не системная ошибка. limit — именно тот, что применялся
                 # в сравнении выше, а не настройка по умолчанию.

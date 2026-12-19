@@ -1,4 +1,6 @@
 from collections.abc import Awaitable, Callable
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot, F
@@ -15,7 +17,7 @@ from aiogram.types import User as TgUser
 from aiogram.utils.chat_action import ChatActionSender
 from loguru._logger import Logger
 
-from bot.core.config import VPNNode, settings_bot
+from bot.core.config import settings_bot
 from bot.core.filters import IsPremium
 from bot.integrations.redis_client import RedisClient
 from bot.subscription.keyboards.inline_kb import subscription_options_kb
@@ -25,14 +27,14 @@ from bot.users.adapter import UsersAPIAdapter
 from bot.users.enums import MainMenuText
 from bot.users.utils.text_generator import vpn_button_text
 from bot.utils.base_router import BaseRouter
-from bot.vpn.keyboards.inline_kb import xray_url_kb
+from bot.vpn.keyboards.inline_kb import subscription_url_kb
 from bot.vpn.keyboards.markup_kb import premium_locations_kb
-from bot.vpn.services import SSHClientFactory, VPNService, ssh_client_factory_for
+from bot.vpn.services import VPNService, ssh_client_factory_for
 from shared.enums.vpn_enum import VPNBackend
 
 m_vpn = settings_bot.messages.modes.vpn
 m_subscription = settings_bot.messages.modes.subscription
-x_ray_messages = settings_bot.messages.modes.vpn.x_ray
+m_panel_sub = settings_bot.messages.modes.vpn.subscription
 
 
 class LocationFlagMiddleware(BaseMiddleware):
@@ -95,6 +97,12 @@ class VPNRouter(BaseRouter):
                 F.text == MainMenuText.VPN_PRO,
             )
 
+        if settings_bot.awgr is not None and settings_bot.awgr.ru_auto_enabled:
+            self.router.message.register(
+                self.get_config_ru_auto,
+                F.text == MainMenuText.RU_AUTO,
+            )
+
         for location in settings_bot.vpn.standard_nodes():
             node = settings_bot.vpn.get(location)
             if node.amnezia_available:
@@ -103,14 +111,8 @@ class VPNRouter(BaseRouter):
                     F.text == vpn_button_text(VPNBackend.AMNEZIA, location),
                     flags={"location": location},
                 )
-            if node.xray_available:
-                self.router.message.register(
-                    self.generate_subscription,
-                    F.text == vpn_button_text(VPNBackend.XRAY, location),
-                    flags={"location": location},
-                )
         self.router.message.register(
-            self.three_x_ui_locations, F.text == MainMenuText.PREMIUM, is_premium
+            self.premium_locations, F.text == MainMenuText.PREMIUM, is_premium
         )
         self.router.message.register(
             self.upgrade_subscription,
@@ -123,13 +125,6 @@ class VPNRouter(BaseRouter):
                 self.router.message.register(
                     self.get_config_amnezia_wg,
                     F.text == vpn_button_text(VPNBackend.AMNEZIA, prem_location),
-                    is_premium,
-                    flags={"location": prem_location},
-                )
-            if node.xray_available:
-                self.router.message.register(
-                    self.generate_subscription,
-                    F.text == vpn_button_text(VPNBackend.XRAY, prem_location),
                     is_premium,
                     flags={"location": prem_location},
                 )
@@ -165,23 +160,22 @@ class VPNRouter(BaseRouter):
         self,
         *,
         message: Message,
-        user: TgUser,
         state: FSMContext,
-        ssh_client_factory: SSHClientFactory,
-        server_info: VPNNode,
-        node_name: str,
+        generate: Callable[[], Awaitable[tuple[Path, Path, Path, str]]],
         redis_key: str,
         start_text: str,
     ) -> None:
-        """Генерирует и отправляет VPN конфигурацию пользователю.
+        """Получает конфиг у сервиса и отправляет файлы пользователю.
+
+        Сама генерация передаётся вызывающим (`generate`): путей два —
+        прямой по SSH в контейнер ноды и каскадный через панель AWG-Router —
+        а отправка трёх файлов, очистка FSM и снятие Redis-лока у них общие.
 
         Args:
             message (Message): входящее сообщение Telegram.
-            user (TgUser): пользователь Telegram.
             state (FSMContext): FSM состояние.
-            ssh_client_factory (SSHClientFactory): фабрика SSH клиента.
-            server_info (VPNNode): конфигурация сервера VPN.
-            node_name (str): имя ноды (ключ в settings_bot.vpn.nodes).
+            generate: Корутина выдачи конфига — возвращает пути к `.conf`,
+                `.vpn`, QR-коду и идентификатор конфига.
             redis_key (str): ключ блокировки генерации.
             start_text (str): текст начала процесса.
 
@@ -202,17 +196,7 @@ class VPNRouter(BaseRouter):
             )
 
             try:
-                (
-                    file_path1,
-                    file_path2,
-                    file_path3,
-                    pub_key,
-                ) = await self.vpn_service.generate_user_config(
-                    tg_user=user,
-                    ssh_client_factory=ssh_client_factory,
-                    server_info=server_info,
-                    node_name=node_name,
-                )
+                file_path1, file_path2, file_path3, _ = await generate()
 
                 try:
                     await message.answer(text=m_vpn.config_ready)
@@ -249,12 +233,19 @@ class VPNRouter(BaseRouter):
         state: FSMContext,
         location: str,
     ) -> None:
-        """Генерация конфигурации AmneziaWG.
+        """Выдаёт конфиг AmneziaWG для локации — каскадом либо напрямую.
+
+        Путь выбирается по `cascade_exit` ноды (см.
+        `VPNService.cascade_exit_for`): задан и панель включена — клиент
+        заводится на РФ-входе AWG-Router, а трафик уходит на выход этой
+        страны; не задан — прежняя прямая генерация по SSH в контейнер самой
+        ноды. Файлы и сообщения у обоих путей одинаковые: для пользователя
+        кнопка не меняется.
 
         Steps:
-            1. Определение сервера
+            1. Определение сервера и пути выдачи
             2. Проверка Redis lock
-            3. Генерация WG конфигурации
+            3. Генерация конфигурации
             4. Отправка файла пользователю
 
         Args:
@@ -270,26 +261,83 @@ class VPNRouter(BaseRouter):
 
         """
         server_info = settings_bot.vpn.get(name=location)
+        cascade = self.vpn_service.cascade_exit_for(server_info) is not None
 
-        redis_key = f"vpn:config:{user.id}:amnezia_wg"
+        # Ключ лока включает путь и локацию: у каскада конфиг свой на каждую
+        # страну, и общий ключ `amnezia_wg` не давал бы выпустить вторую
+        # локацию, пока идёт выдача первой.
+        redis_key = (
+            f"vpn:config:{user.id}:awgr:{location}"
+            if cascade
+            else f"vpn:config:{user.id}:amnezia_wg"
+        )
         acquired_check = await self._check_acquired(redis_key, message)
         if not acquired_check:
             return
+
+        if cascade:
+            generate = partial(
+                self.vpn_service.generate_cascade_config,
+                tg_user=user,
+                server_info=server_info,
+                node_name=location,
+            )
+        else:
+            generate = partial(
+                self.vpn_service.generate_user_config,
+                tg_user=user,
+                ssh_client_factory=ssh_client_factory_for(server_info),
+                server_info=server_info,
+                node_name=location,
+            )
+
         await self._handle_vpn_config(
             message=message,
-            user=user,
             state=state,
-            ssh_client_factory=ssh_client_factory_for(server_info),
-            server_info=server_info,
-            node_name=location,
+            generate=generate,
             redis_key=redis_key,
             start_text=m_vpn.amnezia_wg,
         )
 
     @BaseRouter.log_method
     @BaseRouter.require_user
-    async def three_x_ui_locations(self, message: Message, user: TgUser) -> None:
-        """Отправляет список доступных XRay-локаций.
+    async def get_config_ru_auto(
+        self,
+        message: Message,
+        user: TgUser,
+        state: FSMContext,
+    ) -> None:
+        """Выдаёт каскадный конфиг «RU авто» — страну выбирает панель.
+
+        От кнопок локаций отличается только тем, что выход не фиксируется:
+        клиенту прописывается группа выходов его тарифа, и дальше трафик
+        распределяет балансировщик панели. Файлы и сообщения те же три.
+
+        Args:
+            message: Входящее сообщение.
+            user: Telegram-пользователь.
+            state: FSM-контекст.
+
+        Returns
+            None
+
+        """
+        redis_key = f"vpn:config:{user.id}:awgr:ru_auto"
+        if not await self._check_acquired(redis_key, message):
+            return
+
+        await self._handle_vpn_config(
+            message=message,
+            state=state,
+            generate=partial(self.vpn_service.generate_ru_auto_config, tg_user=user),
+            redis_key=redis_key,
+            start_text=m_vpn.ru_auto,
+        )
+
+    @BaseRouter.log_method
+    @BaseRouter.require_user
+    async def premium_locations(self, message: Message, user: TgUser) -> None:
+        """Отправляет список доступных премиум-локаций.
 
         Args:
             message (Message): входящее сообщение.
@@ -301,58 +349,8 @@ class VPNRouter(BaseRouter):
         """
         async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
             await message.answer(
-                text=x_ray_messages.intro, reply_markup=premium_locations_kb()
+                text=m_panel_sub.intro, reply_markup=premium_locations_kb()
             )
-
-    @BaseRouter.log_method
-    @BaseRouter.require_user
-    async def generate_subscription(
-        self,
-        message: Message,
-        user: TgUser,
-        state: FSMContext,
-        location: str,
-    ) -> None:
-        """Генерация XRay подписки для пользователя.
-
-        Flow:
-            1. Очистка FSM состояния
-            2. Генерация подписки через VPN сервис
-            3. Отправка пользователю ссылки и инструкции
-
-        Args:
-            message (Message): входящее сообщение.
-            user (TgUser): пользователь Telegram.
-            state (FSMContext): FSM контекст.
-            location: Ключ ноды, под который зарегистрирован сработавший
-                хендлер (см. `_register_handlers` и `LocationFlagMiddleware`) —
-                берётся из флага регистрации напрямую, без разбора текста кнопки.
-
-        Returns
-            None
-
-        """
-        async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-            await state.clear()
-            xray_location = location
-
-            redis_key = f"vpn:config:{user.id}:xray:{xray_location}"
-            if not await self._check_acquired(redis_key, message):
-                return
-
-            try:
-                await message.answer(
-                    x_ray_messages.start_generate, reply_markup=ReplyKeyboardRemove()
-                )
-                url = await self.vpn_service.generate_xray_subscription(
-                    tg_user=user, location=xray_location
-                )
-
-                await message.answer(
-                    text=x_ray_messages.ready_config, reply_markup=xray_url_kb(url=url)
-                )
-            finally:
-                await self.redis.delete(redis_key)
 
     @BaseRouter.log_method
     @BaseRouter.require_user
@@ -369,9 +367,9 @@ class VPNRouter(BaseRouter):
             2. Redis-лок от повторного нажатия кнопки
                (ключ `vpn:config:<id>:remnawave`).
             3. Вызов `vpn_service.generate_remnawave_subscription` —
-               внутри регистрация пользователя, требование действующей
-               подписки (слотовый лимит на период переезда не проверяется,
-               см. #426), создание нового юзера на панели и запись VPNConfig.
+               внутри регистрация пользователя, проверка лимита конфигов
+               тарифа, требование действующей подписки, создание нового юзера
+               на панели и запись VPNConfig.
             4. Отправка `subscription_url` с инструкцией.
 
         Args:
@@ -392,13 +390,14 @@ class VPNRouter(BaseRouter):
 
             try:
                 await message.answer(
-                    x_ray_messages.start_generate, reply_markup=ReplyKeyboardRemove()
+                    m_panel_sub.start_generate, reply_markup=ReplyKeyboardRemove()
                 )
                 url = await self.vpn_service.generate_remnawave_subscription(
                     tg_user=user
                 )
                 await message.answer(
-                    text=x_ray_messages.ready_config, reply_markup=xray_url_kb(url=url)
+                    text=m_panel_sub.ready_config,
+                    reply_markup=subscription_url_kb(url=url),
                 )
             finally:
                 await self.redis.delete(redis_key)

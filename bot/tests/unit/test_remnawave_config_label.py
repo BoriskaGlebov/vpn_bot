@@ -6,6 +6,7 @@ from bot.users.schemas import SVPNConfigOut
 from bot.users.utils.text_generator import format_config_location
 from bot.utils.formatting import format_vpn_location
 from bot.vpn.keyboards.inline_kb import my_configs_kb
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 pytestmark = pytest.mark.vpn
 
@@ -42,13 +43,24 @@ def test_format_config_location_remnawave_ignores_node_and_short():
 
 def test_format_config_location_non_remnawave_delegates_to_format_vpn_location():
     """Прочие бэкенды -> метка как у format_vpn_location(node_name)."""
-    assert format_config_location("xray", "sof") == format_vpn_location("sof")
+    assert format_config_location("amnezia", "sof") == format_vpn_location("sof")
     assert format_config_location(None, None) == format_vpn_location(None)
+
+
+def test_format_config_location_ru_auto_shows_mode():
+    """«RU авто» -> режим выдачи: ноды у конфига нет, страну выбирает панель."""
+    assert format_config_location("awgr", RU_AUTO_NODE) == RU_AUTO_LOCATION
+    assert "❔" not in format_config_location("awgr", RU_AUTO_NODE, short=True)
+
+
+def test_format_config_location_cascade_location_stays_country():
+    """Каскадная кнопка локации -> страна ноды, как у прямого подключения."""
+    assert format_config_location("awgr", "sof") == format_vpn_location("sof")
 
 
 def test_format_config_location_passes_short_flag():
     """short прокидывается в format_vpn_location для не-remnawave."""
-    assert format_config_location("xray", "sof", short=True) == format_vpn_location(
+    assert format_config_location("amnezia", "sof", short=True) == format_vpn_location(
         "sof", short=True
     )
 
@@ -66,7 +78,7 @@ def test_my_configs_kb_remnawave_button_shows_backend_label():
 
 def test_my_configs_kb_non_remnawave_button_shows_location():
     """Кнопка не-remnawave конфига -> локация по ноде, без «🚀 VPN Pro»."""
-    kb = my_configs_kb([_config(backend="xray", node_name="sof")])
+    kb = my_configs_kb([_config(backend="amnezia", node_name="sof")])
     text = _flatten(kb)[0].text
     assert "🚀 VPN Pro" not in text
     assert format_vpn_location("sof", short=True) in text

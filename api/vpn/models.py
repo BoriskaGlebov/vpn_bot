@@ -7,7 +7,7 @@ from sqlalchemy import ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.core.database import Base, int_pk
-from api.vpn.locations import resolve_country
+from api.vpn.locations import resolve_location
 
 if TYPE_CHECKING:
     from api.users.models import User
@@ -27,7 +27,7 @@ class VPNConfigStatus(str, Enum):
 # (значения `VPNProtocol`: wg_v2, wg_v3, vless_reality_tcp, ...) — список будет
 # расти, а native enum потребовал бы ALTER TYPE на каждое новое значение.
 class VPNConfig(Base):
-    """Модель VPN-конфигурации (WireGuard/AmneziaWG, XRay/3x-ui).
+    """Модель VPN-конфигурации (WireGuard/AmneziaWG, подписка Remnawave).
 
     Attributes
         id (int): Уникальный идентификатор записи.
@@ -40,12 +40,12 @@ class VPNConfig(Base):
         backend (str | None): Каким адаптером обслуживается конфиг, значения
             из `VPNBackend`.
         protocol (str | None): Конкретный протокол/версия внутри бэкенда,
-            значения из `VPNProtocol`. Для XRay-подписки — несколько
+            значения из `VPNProtocol`. Для подписки панели — несколько
             значений через запятую в одной строке (по одному на inbound).
             Назначение — отображение человеком (в админке); обратный разбор
             этой строки в проекте не нужен и не реализован — туда не стоит
             добавлять логику, которая бы её парсила.
-        config_ids (list | None): Для XRay — список uuid клиентов на панели
+        config_ids (list | None): Для панельных бэкендов — идентификаторы на панели
             (по одному на каждый inbound этой подписки), нужен для точечного
             удаления/продления без перебора.
         status_reason (str | None): Причина перевода в `PENDING_DELETE` —
@@ -59,8 +59,9 @@ class VPNConfig(Base):
             понятно для пользователя, а не только для внутреннего учёта.
         created_at (datetime): Дата и время создания конфига.
         user (User): Пользователь, которому принадлежит конфиг.
-        country (str): Страна ноды, резолвится из `node_name` (см.
-            `api/vpn/locations.py`) — не хранится отдельным полем в БД.
+        location (str): Локация конфига для админки — страна ноды либо
+            «все локации» у подписки Remnawave, у которой ноды нет
+            (см. `api/vpn/locations.py`). Не хранится отдельным полем в БД.
 
     """
 
@@ -90,6 +91,6 @@ class VPNConfig(Base):
         return f"VPNConfig({self.file_name}, user_id={self.user_id})"
 
     @property
-    def country(self) -> str:
-        """Страна ноды, резолвится из `node_name` (см. `api/vpn/locations.py`)."""
-        return resolve_country(self.node_name)
+    def location(self) -> str:
+        """Локация конфига, резолвится из `backend`/`node_name` (#442)."""
+        return resolve_location(self.backend, self.node_name)

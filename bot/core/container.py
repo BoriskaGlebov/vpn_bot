@@ -32,19 +32,20 @@ from bot.users.adapter import UsersAPIAdapter
 from bot.users.services import UserService
 from bot.vpn.adapter import VPNAPIAdapter
 from bot.vpn.services import VPNService
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
+from bot.vpn.utils.awgr.exits import check_cascade_exits, check_client_host
 from bot.vpn.utils.remnawave.adapter import RemnawaveAdapter
-from bot.vpn.utils.x_ray_config import ThreeXUIAdapter, XRayRegistry
 
 
 class Container:
     """DI-контейнер приложения.
 
     Отвечает за создание и связывание зависимостей:
-    API-клиентов, адаптеров, сервисов и инфраструктуры (Redis, XRay).
+    API-клиентов, адаптеров, сервисов и инфраструктуры (Redis, панели VPN).
 
     Архитектура
         APIClient:
-            HTTP-клиент для backend API и XRay-панелей.
+            HTTP-клиент для backend API и панелей (Remnawave, AWG-Router).
 
         Adapters:
             Обёртки над APIClient, инкапсулирующие HTTP-запросы.
@@ -54,9 +55,6 @@ class Container:
 
         Redis:
             Общий RedisClient для кеша и временных данных.
-
-        XRayRegistry:
-            Реестр XRay-нoд, создаётся из settings_bot.vpn.nodes.
 
     Attributes
         redis_manager (RedisClient): подключение к Redis.
@@ -73,13 +71,17 @@ class Container:
         news_adapter (NewsAPIAdapter)
         scheduler_adapter (SchedulerAPIAdapter)
 
-        _xray_clients (list[APIClient]): HTTP-клиенты XRay (для shutdown).
-        xray_adapters (XRayRegistry): реестр VPN/XRay нод.
         remnawave (RemnawaveAdapter | None): адаптер панели Remnawave.
             `None`, если секция `[remnawave]` отсутствует в конфиге либо
             `settings_bot.remnawave.enabled=False`.
         _remnawave_client (APIClient | None): HTTP-клиент панели Remnawave
             (для shutdown). `None` синхронно с `remnawave`.
+
+        awgr (AwgRouterAdapter | None): адаптер панели AWG-Router (каскад).
+            `None`, если секция `[awgr]` отсутствует в конфиге либо
+            `settings_bot.awgr.enabled=False`.
+        _awgr_client (APIClient | None): HTTP-клиент панели AWG-Router
+            (для shutdown). `None` синхронно с `awgr`.
 
         user_service (UserService)
         admin_service (AdminService)
@@ -107,9 +109,6 @@ class Container:
 
     Notes
         - Конфигурация берётся из settings_bot (api, redis, vpn).
-        - XRayRegistry инициализируется из settings_bot.vpn.nodes.
-        - Каждый XRay node имеет собственный APIClient.
-        - Все XRay APIClient закрываются в shutdown().
         - Redis подключается в init().
 
         Контейнер не содержит бизнес-логики и не выбирает VPN-ноды —
@@ -131,10 +130,10 @@ class Container:
     vpn_adapter: VPNAPIAdapter
     news_adapter: NewsAPIAdapter
     scheduler_adapter: SchedulerAPIAdapter
-    _xray_clients: list[APIClient]
-    xray_adapters: XRayRegistry
     remnawave: RemnawaveAdapter | None
     _remnawave_client: APIClient | None
+    awgr: AwgRouterAdapter | None
+    _awgr_client: APIClient | None
 
     user_service: UserService
     admin_service: AdminService
@@ -193,38 +192,7 @@ class Container:
         self.vpn_adapter = VPNAPIAdapter(client=self.api_client)
         self.news_adapter = NewsAPIAdapter(client=self.api_client)
         self.scheduler_adapter = SchedulerAPIAdapter(client=self.api_client)
-        # 3. XRAY REGISTRY
-        xray_adapters: dict[str, ThreeXUIAdapter] = {}
-        xray_clients: list[APIClient] = []
-        for name, node in settings_bot.vpn.nodes.items():
-            if not node.enabled or not node.xray_available:
-                continue
-
-            xray = node.require_xray()
-
-            client = APIClient(
-                base_url=xray.url_panel,  # type: ignore[arg-type]
-                port=xray.panel_port,
-                scheme="https",
-            )
-            xray_clients.append(client)
-
-            xray_adapters[name] = ThreeXUIAdapter(
-                api_client=client,
-                prefix=xray.panel_prefix,
-                correct_inbounds=xray.inbounds,
-                username=xray.username.get_secret_value(),
-                password=xray.password.get_secret_value(),
-                host=xray.host,
-                sub_port=xray.subscription_port,
-                sub_prefix=xray.subscription_prefix,
-                location_prefix=node.location_prefix,
-            )
-
-        self._xray_clients = xray_clients
-        self.xray_adapters = XRayRegistry(xray_adapters)
-
-        # 4. REMNAWAVE
+        # 3. REMNAWAVE
         # Секция `[remnawave]` опциональна. Если её нет или `enabled=false` —
         # адаптер не создаётся, зависимые сервисы получают `None` и просто
         # не предлагают пользователю соответствующий сценарий.
@@ -247,6 +215,25 @@ class Container:
             self._remnawave_client = None
             self.remnawave = None
 
+        # 4. AWG-ROUTER (каскад)
+        # Секция `[awgr]` опциональна, как и `[remnawave]`. Клиент панели
+        # выделенный, а не общий: в его cookie-jar живёт сессия панели.
+        awgr_settings = settings_bot.awgr
+        if awgr_settings is not None and awgr_settings.enabled:
+            self._awgr_client = APIClient(
+                base_url=awgr_settings.api_url,
+                port=awgr_settings.api_port,
+                scheme=awgr_settings.api_scheme,
+                timeout=awgr_settings.timeout,
+                connect_timeout=awgr_settings.connect_timeout,
+            )
+            self.awgr = AwgRouterAdapter(
+                api_client=self._awgr_client, settings=awgr_settings
+            )
+        else:
+            self._awgr_client = None
+            self.awgr = None
+
         self.user_service = UserService(adapter=self.user_adapter)
         self.admin_service = AdminService(adapter=self.admin_adapter)
         self.expense_service = ExpenseService(adapter=self.expense_adapter)
@@ -258,8 +245,8 @@ class Container:
         self.vpn_service = VPNService(
             adapter=self.vpn_adapter,
             user_adapter=self.user_adapter,
-            xray_registry=self.xray_adapters,
             remnawave=self.remnawave,
+            awgr=self.awgr,
         )
         self.subscription_service = SubscriptionService(
             adapter=self.subscription_adapter,
@@ -293,19 +280,69 @@ class Container:
             bot=bot,
             adapter=self.scheduler_adapter,
             vpn_adapter=self.vpn_adapter,
-            xray_registry=self.xray_adapters,
             remnawave=self.remnawave,
+            awgr=self.awgr,
         )
 
     async def init(self) -> None:
         """Асинхронно инициализирует сервисы, требующие await."""
         await self.redis_manager.connect()
+        await self._check_cascade_exits()
+
+    async def _check_cascade_exits(self) -> None:
+        """Сверяет выходы из конфига с теми, что есть на панели AWG-Router.
+
+        Проверяются `cascade_exit` нод (кнопки локаций) и группы
+        `[awgr.tier_exits]` (кнопка «RU авто»). Опечатка в конфиге или
+        удалённый на панели выход иначе всплыли бы только у первого
+        пользователя, нажавшего кнопку. Старт при этом не прерывается: панель
+        бывает недоступна временно, а остальные сценарии бота (подписки,
+        оплата, Remnawave) от неё не зависят.
+        """
+        if self.awgr is None:
+            return
+
+        problem = await check_client_host(self.awgr, self.awgr.settings.client_host)
+        if problem:
+            logger.error("Каскад: {}", problem)
+
+        refs = {
+            f"нода {name}": node.cascade_exit
+            for name, node in settings_bot.vpn.nodes.items()
+            if node.cascade_exit is not None
+        }
+        refs.update(
+            {
+                f"тариф {tier} → {ref}": ref
+                for tier, group in self.awgr.settings.tier_exits.items()
+                for ref in group
+            }
+        )
+        if not refs:
+            return
+
+        for check in await check_cascade_exits(self.awgr, refs):
+            if check.ok:
+                logger.info(
+                    "Каскад: {} -> выход панели {!r} ({})",
+                    check.source,
+                    check.ref,
+                    check.exit_id,
+                )
+            else:
+                logger.error(
+                    "Каскад: выход {!r} ({}) не подтверждён панелью — "
+                    "выдача таких конфигов упадёт: {}",
+                    check.ref,
+                    check.source,
+                    check.error,
+                )
 
     async def shutdown(self) -> None:
         """Асинхронно завершает работу сервисов."""
         await self.redis_manager.disconnect()
         await self.api_client.close()
-        for client in self._xray_clients:
-            await client.close()
         if self._remnawave_client is not None:
             await self._remnawave_client.close()
+        if self._awgr_client is not None:
+            await self._awgr_client.close()

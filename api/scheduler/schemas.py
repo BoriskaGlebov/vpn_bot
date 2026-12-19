@@ -46,8 +46,9 @@ class DeletedVPNConfigSchema(BaseModel):
         pub_key (str): Публичный ключ VPN-конфига.
         node_name (str | None): Имя ноды/локации — позволяет удалить конфиг
             напрямую на нужном сервере вместо перебора всех локаций.
-        backend (str | None): Бэкенд конфига ("amnezia" | "xray").
-        config_ids (list[str] | None): Для XRay — uuid клиентов на панели.
+        backend (str | None): Бэкенд конфига ("amnezia" | "remnawave").
+        config_ids (list[str] | None): Для панельных бэкендов —
+            идентификаторы на панели.
         reason (str | None): Причина перевода в `PENDING_DELETE`
             (`VPNConfig.status_reason`) — показывается пользователю в
             уведомлении об удалении, поэтому должна быть написана понятно

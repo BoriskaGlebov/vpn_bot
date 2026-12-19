@@ -49,6 +49,9 @@ class DashboardView(BaseView):
                 or 0
             )
 
+            # Subscription.type объявлен как Mapped[SubscriptionType | None],
+            # поэтому GROUP BY может вернуть строку с NULL — её отбрасываем,
+            # иначе ключ не соответствует аннотации dict[SubscriptionType, int].
             subs_by_type: dict[SubscriptionType, int] = {
                 row[0]: row[1]
                 for row in (
@@ -58,6 +61,7 @@ class DashboardView(BaseView):
                         .group_by(Subscription.type)
                     )
                 ).all()
+                if row[0] is not None
             }
 
             subs_expiring_7d = (

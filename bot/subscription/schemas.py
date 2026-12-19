@@ -83,7 +83,7 @@ class SVPNConfig(BaseModel):
         created_at (datetime): Дата и время создания конфига.
         status (str | None): Статус конфига (active/pending_delete/deleted).
         status_reason (str | None): Причина перевода в PENDING_DELETE.
-        backend (str | None): Бэкенд конфига ("amnezia"/"xray"/"remnawave") —
+        backend (str | None): Бэкенд конфига ("amnezia"/"remnawave") —
             определяет значок в списке: у Remnawave нет `node_name`, метка
             берётся по бэкенду.
 

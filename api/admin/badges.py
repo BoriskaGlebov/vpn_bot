@@ -39,25 +39,24 @@ VPN_CONFIG_STATUS_LABELS = {
 
 VPN_BACKEND_BADGE_COLORS = {
     "amnezia": "teal",
-    "xray": "indigo",
     "remnawave": "purple",
+    "awgr": "indigo",
 }
 
 VPN_BACKEND_LABELS = {
     "amnezia": "AmneziaWG",
-    "xray": "XRay/VLESS",
     "remnawave": "Remnawave",
+    "awgr": "AmneziaWG (каскад)",
 }
 
-# protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py), для
-# XRay-подписки — несколько значений через запятую, см. VPNConfig.protocol.
+# protocol хранит значения VPNProtocol (shared/enums/vpn_enum.py); у подписки
+# панели это несколько значений через запятую, см. VPNConfig.protocol.
 VPN_PROTOCOL_LABELS = {
     "wg_v1": "WireGuard v1",
     "wg_v2": "WireGuard v2",
     "wg_v3": "WireGuard v3",
     "vless_reality_tcp": "VLESS Reality TCP",
     "vless_reality_xhttp": "VLESS Reality XHTTP",
-    "remnawave_sub": "Remnawave",
 }
 
 
