@@ -289,6 +289,7 @@ async def test_add_new_config_creates_routes_and_dates_client(mocker):
     """Выдача — три запроса: создать клиента, задать выход, проставить срок."""
     adapter, api_client = _adapter(mocker)
     api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.get.return_value = ({}, 200)
     api_client.put.return_value = ({"ok": True}, 200)
     expires = datetime(2027, 1, 1, tzinfo=UTC)
 
@@ -305,7 +306,7 @@ async def test_add_new_config_creates_routes_and_dates_client(mocker):
     assert policy_url[0] == "/secret/api/clients/PUBKEY"
     assert policy_body["json"] == {
         "outbound": "up:u1a2b3c",
-        "rules_mode": "inherit",
+        "rules_mode": "custom",
         "rules": [],
         "note": "tg_id=123",
     }
@@ -317,14 +318,93 @@ async def test_add_new_config_creates_routes_and_dates_client(mocker):
 
 @pytest.mark.asyncio
 async def test_add_new_config_without_exit_goes_inherit(mocker):
-    """Без выхода и без группы клиент идёт «как у всех» — по общим правилам."""
+    """Без выхода и без группы клиент идёт «как у всех» — по общим правилам.
+
+    Именно `rules_mode: inherit`, а не пустой список своих правил: только он
+    означает «клиент живёт по общим правилам панели», как заведённый в ней
+    руками.
+    """
     adapter, api_client = _adapter(mocker)
     api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.get.return_value = ({}, 200)
     api_client.put.return_value = ({"ok": True}, 200)
 
     await adapter.add_new_config(name="tg123-ru", exit_id=None)
 
-    assert api_client.put.await_args_list[0][1]["json"]["outbound"] == "inherit"
+    policy = api_client.put.await_args_list[0][1]["json"]
+    assert policy["outbound"] == "inherit"
+    assert policy["rules_mode"] == "inherit"
+    assert policy["rules"] == []
+
+
+# --- локация: страну выбрал пользователь ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_location_keeps_direct_rules_and_drops_country_rules(mocker):
+    """Локация наследует «Напрямую»/«блок», но не правила с чужой страной.
+
+    Пользователь кнопкой выбрал страну, и весь зарубежный трафик обязан идти
+    через неё: взявший Польшу не должен получать часть трафика через Болгарию
+    только потому, что у администратора есть такое общее правило. А
+    «российское остаётся в России» работать обязано и здесь.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = (
+        {
+            "routing": {
+                "rules": [
+                    {"id": "r_ru", "lists": ["ru"], "outbound": "direct"},
+                    {
+                        "id": "r_zones",
+                        "lists": ["l_zones"],
+                        "outbound": "direct@198.51.100.7",
+                        "dns": ["77.88.8.8"],
+                    },
+                    {"id": "r_ban", "lists": ["l_bad"], "outbound": "block"},
+                    {"id": "r_bg", "lists": ["l_claude"], "outbound": "up:u_sofia"},
+                    {
+                        "id": "r_bal",
+                        "lists": ["l_media"],
+                        "outbound": "up:u_poland",
+                        "balance": ["u_poland", "u_sofia"],
+                    },
+                ]
+            }
+        },
+        200,
+    )
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_outbound("PUBKEY", "u_poland", note="tg_id=123")
+
+    policy = api_client.put.await_args[1]["json"]
+
+    assert policy["rules_mode"] == "custom"
+    # Всё, что не попало в правила, уходит на выбранную страну.
+    assert policy["outbound"] == "up:u_poland"
+    assert [r["lists"] for r in policy["rules"]] == [["ru"], ["l_zones"], ["l_bad"]]
+
+
+@pytest.mark.asyncio
+async def test_location_without_general_rules_still_custom(mocker):
+    """Общих правил нет — клиент всё равно `custom`, а не `inherit`.
+
+    Регрессия: `rules_mode` выводился из того, пуст ли список правил, и
+    конфиг локации в панели без общих правил молча возвращался к `inherit`.
+    Стоило администратору завести правило «эти домены через Болгарию», и
+    выбравший Польшу начинал ходить через Болгарию.
+    """
+    adapter, api_client = _adapter(mocker)
+    api_client.get.return_value = ({"routing": {"rules": []}}, 200)
+    api_client.put.return_value = ({"ok": True}, 200)
+
+    await adapter.set_outbound("PUBKEY", "u_poland")
+
+    policy = api_client.put.await_args[1]["json"]
+
+    assert policy["rules_mode"] == "custom"
+    assert policy["rules"] == []
 
 
 # --- RU авто: группа выходов тарифа -----------------------------------------
@@ -602,6 +682,7 @@ async def test_add_new_config_rolls_back_on_setup_failure(mocker):
     """Выход не назначился — клиент удаляется, иначе остался бы бессрочный доступ."""
     adapter, api_client = _adapter(mocker)
     api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.get.return_value = ({}, 200)
     api_client.put.side_effect = _http_error(500, "panic")
     api_client.delete.return_value = ({"ok": True}, 200)
 
@@ -616,6 +697,7 @@ async def test_add_new_config_keeps_original_error_when_rollback_fails(mocker):
     """Сбой уборки не подменяет причину отказа — наверх уходит исходная ошибка."""
     adapter, api_client = _adapter(mocker)
     api_client.post.return_value = ({"public_key": "PUBKEY"}, 200)
+    api_client.get.return_value = ({}, 200)
     api_client.put.side_effect = _http_error(500, "panic")
     api_client.delete.side_effect = APIClientConnectionError()
 

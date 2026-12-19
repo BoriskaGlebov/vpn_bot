@@ -208,14 +208,24 @@ Cascade specifics worth knowing before touching `bot/vpn/utils/awgr/`:
   deletes any list no rule references, so `ensure_all_traffic_list` re-creates it on every
   issuance and finds it by `addresses == 2**32` rather than by name.
 - **Per-client rules replace the general ones, they don't extend them** (`rules = cp["rules"]
-  if rules_mode == "custom"` in the panel's `app/engine/routes.py`). Location buttons send
-  `rules_mode: inherit`, so the panel's own routing rules apply to them for free. «RU авто»
-  needs a rule of its own for the tier's balance group, so `set_balance_group` copies the
-  general rules in ahead of its catch-all — otherwise those clients lose "RU stays in RU"
-  and every targeted admin rule. Rule order is load-bearing: the panel stops at the first
-  match, so the `0.0.0.0/0` rule must stay last. Copies are a snapshot taken at issuance;
-  editing general rules in the panel reaches already-issued configs on the next
-  `sync_awgr_tier` (i.e. after a payment) or when a new config is issued.
+  if rules_mode == "custom"` in the panel's `app/engine/routes.py`). Both cascade paths are
+  therefore `rules_mode: custom`, and they inherit *different* subsets of the general rules —
+  that difference is the product rule, not an implementation detail:
+  - **Location button** (`set_outbound` → `local_general_rules`) copies only the rules that
+    don't send traffic to another country — `direct`/`direct@<addr>`/`block`. The user picked
+    the country, so all of their foreign traffic must leave through it; a general «Claude →
+    Bulgaria» rule must NOT apply, or someone who chose Poland silently gets part of their
+    traffic through Bulgaria. Everything unmatched falls through to the client's `outbound`,
+    which is that country's exit — so no catch-all rule is needed here.
+  - **«RU авто»** (`set_balance_group`) copies *all* general rules and appends its own
+    `0.0.0.0/0 → balance group` last. Here the country is deliberately not the user's choice,
+    so targeted admin rules are exactly what's wanted.
+  `rules_mode` is passed explicitly, never inferred from whether `rules` is empty: an empty
+  list under `inherit` silently hands the client every general rule back.
+  Rule order is load-bearing: the panel stops at the first match, so the `0.0.0.0/0` rule must
+  stay last. Copies are a snapshot taken at issuance; editing general rules in the panel
+  reaches already-issued configs on the next `sync_awgr_tier` (i.e. after a payment) or when a
+  new config is issued.
 - Routing of "Russian traffic stays in Russia" is configured **in the panel**, not in the
   bot: country lists (`kind: country`, where the list id is the country code) and the ready
   «Применить для России» preset (`app/countries.py`: `.ru/.su/.рф` + Yandex DNS) with
