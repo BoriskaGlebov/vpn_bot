@@ -135,6 +135,29 @@ async def test_need_code_without_secret_raises_auth_error(mocker):
 
 
 @pytest.mark.asyncio
+async def test_code_locked_is_not_retried(mocker):
+    """Вход по коду закрыт панелью — повтор не делается, в тексте причина.
+
+    `err.code_locked` — это не «неверный код», а защита панели от подбора:
+    после 10 неудачных кодов за 10 минут вход закрыт ДЛЯ ВСЕХ до конца окна.
+    Повтор только продлевал бы окно, а по умолчанию ошибка выглядела бы как
+    «неверный пароль» и увела бы диагностику не туда.
+    """
+    adapter, api_client = _adapter(mocker, totp_secret=TOTP_SECRET)
+    api_client.get.side_effect = _http_error(401)
+    api_client.post.side_effect = _http_error(
+        429, "{'detail': {'$t': 'err.code_locked', 'p': {}}}"
+    )
+    sleep = mocker.patch("bot.vpn.utils.awgr.adapter.asyncio.sleep")
+
+    with pytest.raises(AwgrAuthError, match="10 минут"):
+        await adapter.fetch_state()
+
+    assert api_client.post.await_count == 1
+    sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_wrong_password_raises_auth_error(mocker):
     """Неверный пароль панель отдаёт как 403 — поднимаем ошибку авторизации."""
     adapter, api_client = _adapter(mocker)

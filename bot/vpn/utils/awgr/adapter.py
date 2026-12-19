@@ -27,6 +27,10 @@ PANEL_NOT_FOUND = "err.not_found"
 # Ключ сообщения панели о неверном/уже использованном коде TOTP.
 PANEL_WRONG_CODE = "err.wrong_code"
 
+# Ключ сообщения панели о том, что вход по коду закрыт целиком: её защита от
+# подбора срабатывает на всех сразу, а не на конкретный код (см. `_login`).
+PANEL_CODE_LOCKED = "err.code_locked"
+
 # «Как у всех» — клиент идёт по общим правилам и балансировщику панели.
 OUTBOUND_INHERIT = "inherit"
 
@@ -157,6 +161,20 @@ class AwgRouterAdapter:
             try:
                 data = await self._post_login()
             except APIClientHTTPError as exc:
+                if PANEL_CODE_LOCKED in exc.error.message:
+                    # Не «неверный код», а глобальная защита панели: после
+                    # CODE_MAX неудачных кодов за CODE_WINDOW (10 за 10 минут,
+                    # её `app/api/auth.py`) вход по коду закрыт ДЛЯ ВСЕХ до
+                    # конца окна, включая владельца, и ему уходит уведомление
+                    # «смените пароль панели». Повторять бессмысленно и вредно
+                    # — каждая попытка продлевает окно.
+                    raise AwgrAuthError(
+                        reason=(
+                            "панель закрыла вход по коду TOTP примерно на 10 минут "
+                            "(слишком много неверных кодов, её защита от подбора) "
+                            "— каскад не работает до конца окна"
+                        )
+                    ) from exc
                 if self._totp is None or PANEL_WRONG_CODE not in exc.error.message:
                     raise AwgrAuthError(reason=exc.error.message) from exc
                 # Панель принимает каждый код TOTP ровно один раз (запоминает
