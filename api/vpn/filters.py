@@ -23,6 +23,7 @@ from starlette.requests import Request
 from api.admin.badges import VPN_PROTOCOL_LABELS
 from api.core.config import settings_api
 from shared.enums.vpn_enum import VPNProtocol
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 NO_NODE_VALUE = "__no_node__"
 NO_NODE_LABEL = "🌐 Без ноды (подписка Remnawave)"
@@ -42,7 +43,11 @@ class NodeNameFilter:
           (такую показываем сырым ключом).
 
     Отдельный пункт `NO_NODE_VALUE` фильтрует по `node_name IS NULL` — это
-    конфиги Remnawave, у которых ноды нет по устройству бэкенда.
+    конфиги Remnawave, у которых ноды нет по устройству бэкенда. Рядом с ним
+    идёт «RU авто»: у него `node_name` заполнен служебным ключом
+    `RU_AUTO_NODE`, которого нет в `[vpn.nodes]`, поэтому без явного пункта он
+    попадал в список сырым `ru_auto` — подпись берётся из `RU_AUTO_LOCATION`,
+    как и в колонках списка.
     """
 
     title = "Нода"
@@ -61,13 +66,18 @@ class NodeNameFilter:
 
         rows = await run_query(select(model.node_name).distinct())
         unknown = sorted(
-            {value[0] for value in rows if value[0] and value[0] not in display}
+            {
+                value[0]
+                for value in rows
+                if value[0] and value[0] not in display and value[0] != RU_AUTO_NODE
+            }
         )
 
         return [
             (ALL_VALUE, ALL_LABEL),
             *((name, display[name].country_with_flag) for name in known),
             *((name, name) for name in unknown),
+            (RU_AUTO_NODE, RU_AUTO_LOCATION),
             (NO_NODE_VALUE, NO_NODE_LABEL),
         ]
 

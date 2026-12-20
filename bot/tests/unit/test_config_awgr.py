@@ -51,6 +51,54 @@ async def test_node_cascade_exit_is_optional():
     assert node.cascade_exit is None
 
 
+@pytest.mark.parametrize("raw", ["", "   "])
+@pytest.mark.asyncio
+async def test_node_blank_cascade_exit_means_direct_path(raw: str):
+    """Пустой `cascade_exit` — прямой путь, а не каскад с битой ссылкой.
+
+    Пустая строка — не `None`, поэтому без нормализации роутер счёл бы каскад
+    настроенным и выдача падала бы на `resolve_exit("")`.
+    """
+    node = VPNNode(host="h", username="u", container="c", cascade_exit=raw)
+
+    assert node.cascade_exit is None
+
+
+@pytest.mark.asyncio
+async def test_node_cascade_exit_is_trimmed():
+    """Пробелы по краям срезаются — ссылка сверяется с панелью как строка."""
+    node = VPNNode(host="h", username="u", container="c", cascade_exit=" GERMANY ")
+
+    assert node.cascade_exit == "GERMANY"
+
+
+@pytest.mark.asyncio
+async def test_tier_exits_drop_blank_refs():
+    """Пустая ссылка в группе тарифа выбрасывается, остальные сохраняются."""
+    settings = AwgrSettings(
+        api_url="panel.example",
+        enabled=True,
+        password="p",
+        tier_exits={"standard": [" GERMANY ", ""]},
+        tier_map=TIER_MAP,
+    )
+
+    assert settings.tier_exits == {"standard": ["GERMANY"]}
+
+
+@pytest.mark.asyncio
+async def test_tier_exits_of_only_blank_refs_raises():
+    """Группа из одних пустых ссылок — отказ на старте, а не у первого пользователя."""
+    with pytest.raises(ValidationError):
+        AwgrSettings(
+            api_url="panel.example",
+            enabled=True,
+            password="p",
+            tier_exits={"standard": [""]},
+            tier_map=TIER_MAP,
+        )
+
+
 @pytest.mark.asyncio
 async def test_ru_auto_disabled_without_tier_exits():
     """Без `tier_exits` кнопки «RU авто» нет, даже если панель включена."""
