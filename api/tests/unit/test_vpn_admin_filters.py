@@ -15,7 +15,7 @@ from api.vpn.filters import (
 )
 from api.vpn.models import VPNConfig
 from shared.enums.vpn_enum import VPNProtocol
-from shared.vpn.locations import NodeDisplay
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE, NodeDisplay
 
 
 def make_run_query(rows):
@@ -100,6 +100,7 @@ async def test_lookups_none_row_is_not_turned_into_a_choice(filt, monkeypatch):
         (ALL_VALUE, ALL_LABEL),
         ("de", "de"),
         ("ghost-node", "ghost-node"),
+        (RU_AUTO_NODE, RU_AUTO_LOCATION),
         (NO_NODE_VALUE, NO_NODE_LABEL),
     ]
 
@@ -118,8 +119,33 @@ async def test_lookups_known_node_not_duplicated_as_unknown(filt, monkeypatch):
     assert lookups == [
         (ALL_VALUE, ALL_LABEL),
         ("de", "🇩🇪 Германия (Франкфурт)"),
+        (RU_AUTO_NODE, RU_AUTO_LOCATION),
         (NO_NODE_VALUE, NO_NODE_LABEL),
     ]
+
+
+@pytest.mark.asyncio
+async def test_lookups_ru_auto_is_a_labeled_choice_without_raw_duplicate(
+    filt, monkeypatch
+):
+    """«RU авто» — отдельный пункт с подписью режима, сырого `ru_auto` в списке нет."""
+    monkeypatch.setattr(settings_api, "vpn_node_display", {})
+
+    lookups = await filt.lookups(None, VPNConfig, make_run_query([(RU_AUTO_NODE,)]))
+
+    assert lookups == [
+        (ALL_VALUE, ALL_LABEL),
+        (RU_AUTO_NODE, RU_AUTO_LOCATION),
+        (NO_NODE_VALUE, NO_NODE_LABEL),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_filtered_query_ru_auto_filters_by_service_key(filt):
+    """Выбор «RU авто» отбирает по служебному ключу, а не по подписи режима."""
+    query = await filt.get_filtered_query(select(VPNConfig), RU_AUTO_NODE, VPNConfig)
+
+    assert f"node_name = '{RU_AUTO_NODE}'" in compiled_sql(query)
 
 
 def compiled_sql(query):

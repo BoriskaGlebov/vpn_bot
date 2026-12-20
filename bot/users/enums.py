@@ -47,4 +47,4 @@ class MainMenuText(str, Enum):
     BACK = "❌ Стандартные локации"
     INFO = "📝 Информация о проекте"
     VPN_PRO = "🚀 VPN Pro"
-    RU_AUTO = "🇷🇺 RU авто"
+    RU_AUTO = "🇷🇺 AmneziaRU авто"
