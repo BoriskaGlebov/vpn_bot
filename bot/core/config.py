@@ -176,7 +176,8 @@ class VPNNode(SettingsCommon):
             из форм к id (`AwgRouterAdapter.resolve_exit`). Задан — конфиг
             локации выдаётся
             каскадом: клиент заводится на РФ-входе панели, а трафик уходит
-            в эту страну (`outbound = up:<cascade_exit>`). Не задан — прежняя
+            в эту страну (`outbound = up:<cascade_exit>`). Не задан (поля нет
+            либо пустая строка) — прежняя
             прямая выдача по SSH в контейнер самой ноды. Поле — переключатель
             на время перехода, после перевода всех локаций уйдёт вместе с
             прямым путём.
@@ -202,6 +203,21 @@ class VPNNode(SettingsCommon):
     cascade_exit: str | None = None
     premium: bool = False
     proxy: ProxySettings | None = None
+
+    @field_validator("cascade_exit", mode="before")
+    @classmethod
+    def _blank_cascade_exit_means_direct(cls, value: str | None) -> str | None:
+        """Пустой `cascade_exit` — это «каскад не настроен», а не битая ссылка.
+
+        `cascade_exit = ""` читается как «каскад у этой ноды выключен»: иначе
+        `cascade_exit_for` возвращал бы пустую строку (она не `None`), выдача
+        уходила бы каскадным путём и падала на `resolve_exit("")` — пустой
+        ссылки среди выходов панели нет и быть не может. Пробелы по краям
+        срезаются там же: имя выхода сверяется с панелью сравнением строк.
+        """
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     def require_proxy(self) -> ProxySettings:
         """Гарантирует наличие Proxy-конфигурации.
@@ -635,6 +651,28 @@ class AwgrSettings(SettingsCommon):
 
         """
         return list(self.tier_exits.get(self.tier_map.get(tier, ""), ()))
+
+    @field_validator("tier_exits", mode="before")
+    @classmethod
+    def _drop_blank_exit_refs(cls, value: object) -> object:
+        """Убирает пустые ссылки на выходы из групп тарифов.
+
+        Пустой строке среди выходов соответствовать нечему: `resolve_exit("")`
+        отказал бы уже при выдаче. Группа, в которой не осталось ни одной
+        ссылки, дальше попадает под проверку пустых групп в
+        `_validate_credentials` — то есть отказ приходит на старте с понятным
+        текстом, а не у первого нажавшего «RU авто».
+        """
+        if not isinstance(value, dict):
+            return value
+        return {
+            tier: (
+                [ref.strip() for ref in group if str(ref).strip()]
+                if isinstance(group, list)
+                else group
+            )
+            for tier, group in value.items()
+        }
 
     @model_validator(mode="after")
     def _validate_credentials(self) -> "AwgrSettings":

@@ -1,23 +1,11 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
 
+from bot.vpn.utils.awgr.adapter import AwgRouterAdapter
 from bot.vpn.utils.awgr.exceptions import AwgrError
 
 
-class CascadePanel(Protocol):
-    """То, что нужно сверке конфига от адаптера панели AWG-Router."""
-
-    async def resolve_exit(self, ref: str) -> str:
-        """Возвращает идентификатор выхода по ссылке из конфига."""
-        ...
-
-    async def fetch_state(self) -> dict[str, Any]:
-        """Возвращает состояние панели."""
-        ...
-
-
-async def check_client_host(adapter: CascadePanel, client_host: str) -> str:
+async def check_client_host(adapter: AwgRouterAdapter, client_host: str) -> str:
     """Проверяет, что панель примет заданный адрес сервера для клиентов.
 
     Адрес (`[awgr] client_host`) обязан быть среди адресов панели: её
@@ -82,7 +70,7 @@ class ExitCheck:
 
 
 async def check_cascade_exits(
-    adapter: CascadePanel, refs: Mapping[str, str]
+    adapter: AwgRouterAdapter, refs: Mapping[str, str]
 ) -> list[ExitCheck]:
     """Сверяет ссылки на выходы из конфига с тем, что реально есть на панели.
 
@@ -94,7 +82,7 @@ async def check_cascade_exits(
     а остальные сценарии бота от неё не зависят.
 
     Args:
-        adapter: Адаптер панели (`AwgRouterAdapter`).
+        adapter: Адаптер панели.
         refs: Ссылки на выходы по подписи источника (`ExitCheck.source`).
 
     Returns
