@@ -9,7 +9,12 @@ class SMonthlyPnL(BaseModel):
         revenue: Выручка за месяц в рублях.
         expenses: Расходы за месяц в рублях.
         profit: Прибыль (revenue - expenses).
-        margin_pct: Маржинальность (profit / revenue * 100). 0.0 если выручка = 0.
+        margin_pct: Маржинальность (profit / revenue * 100). При нулевой
+            выручке и ненулевых расходах — -100.0, а не 0.0: месяц, в котором
+            платили и не заработали, убыточен на все сто, а не нейтрален.
+        expenses_entered: Есть ли за месяц хоть одна запись расхода категории
+            SERVER. False означает «расходы не внесены», а не «расходов нет» —
+            по ним нельзя судить о прибыли.
 
     """
 
@@ -18,6 +23,7 @@ class SMonthlyPnL(BaseModel):
     expenses: int
     profit: int
     margin_pct: float
+    expenses_entered: bool
 
 
 class SYearlySummary(BaseModel):
@@ -47,11 +53,40 @@ class SYearlySummary(BaseModel):
     conversion_pct: float
 
 
+class SRunRate(BaseModel):
+    """Текущая стоимость содержания сервиса в месяц.
+
+    Считается как амортизированный итог последнего месяца, по которому расходы
+    внесены, — расходы вводятся вручную, и на 24-е число текущий месяц обычно
+    ещё пуст. Среднее по году для этой цели не годится: оно смешивает периоды,
+    когда парк серверов был вдвое меньше (#467).
+
+    Attributes
+        monthly_expenses: Расходы за опорный месяц в рублях.
+        reference_month: Месяц 'YYYY-MM', из которого взята цифра.
+        is_current_month: Совпадает ли опорный месяц с текущим. False —
+            цифра взята из прошлого месяца, текущий ещё не внесён.
+        by_category: Разрез опорного месяца по категориям.
+
+    """
+
+    monthly_expenses: int
+    reference_month: str | None
+    is_current_month: bool
+    by_category: dict[str, int]
+
+
 class SBreakevenInfo(BaseModel):
     """Точка безубыточности.
 
     Attributes
-        monthly_expenses: Средние ежемесячные расходы (текущий год).
+        monthly_expenses: Расходы в месяц по run-rate — на них и считается
+            безубыточность.
+        monthly_avg_historical: Среднемесячные расходы за текущий год
+            (годовая сумма / число прошедших месяцев). Оставлено как
+            справочная величина: до #467 именно она выдавалась за стоимость
+            содержания сервиса и занижала расходы вдвое.
+        run_rate: Подробности расчёта run-rate, включая опорный месяц.
         avg_check: Средний чек PAID-платежей (текущий год).
         payments_needed: ceil(monthly_expenses / avg_check) — сколько нужно платежей в месяц.
         current_monthly_payments: Фактическое кол-во платежей за текущий месяц.
@@ -60,6 +95,8 @@ class SBreakevenInfo(BaseModel):
     """
 
     monthly_expenses: int
+    monthly_avg_historical: int
+    run_rate: SRunRate
     avg_check: float
     payments_needed: int
     current_monthly_payments: int

@@ -123,6 +123,44 @@ class ExpenseDAO(BaseDAO[Expense]):
         return sorted(totals.items())
 
     @classmethod
+    async def get_monthly_category_totals(
+        cls,
+        session: AsyncSession,
+        year: int,
+    ) -> dict[str, dict[str, int]]:
+        """Возвращает амортизированные расходы в разрезе месяц × категория.
+
+        Нужен run-rate'у (#469): по нему видно и сколько сервис стоит в
+        месяце, и внесены ли вообще записи нужной категории — ноль и
+        «не внесли» различимы только на этом уровне, суммарный итог месяца их
+        путает.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            year: Год агрегации.
+
+        Returns
+            dict[str, dict[str, int]]: `{'2026-12': {'server': 8104}}` —
+            только месяцы, в которых есть хоть одна доля.
+
+        """
+        query = select(
+            cls.model.category,
+            cls.model.amount,
+            cls.model.period_start,
+            cls.model.recurrence_months,
+        ).where(cls.model.period_start <= date(year, 12, 31))
+        result = await session.execute(query)
+
+        prefix = f"{year:04d}-"
+        totals: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for category, amount, period_start, recurrence_months in result.all():
+            for month, share in amortize(amount, period_start, recurrence_months):
+                if month.startswith(prefix):
+                    totals[month][category.value] += share
+        return {month: dict(by_cat) for month, by_cat in totals.items()}
+
+    @classmethod
     async def get_yearly_by_category(
         cls,
         session: AsyncSession,

@@ -34,9 +34,13 @@ class FinanceDashboardView(BaseView):
                 year=year,
             )
 
-        current_month_pnl = pnl[-1] if pnl else None
+        current_month = f"{now.year:04d}-{now.month:02d}"
+        current_month_pnl = next((p for p in pnl if p.month == current_month), None)
         current_month_rev = current_month_pnl.revenue if current_month_pnl else 0
         current_month_exp = current_month_pnl.expenses if current_month_pnl else 0
+        current_month_expenses_entered = bool(
+            current_month_pnl and current_month_pnl.expenses_entered
+        )
 
         breakeven_pct = (
             round(breakeven.current_monthly_payments / breakeven.payments_needed * 100)
@@ -62,9 +66,14 @@ class FinanceDashboardView(BaseView):
             "title": "Финансы",
             "year": year,
             "summary": summary,
+            "current_month": current_month,
             "current_month_rev": current_month_rev,
             "current_month_exp": current_month_exp,
+            "current_month_expenses_entered": current_month_expenses_entered,
             "breakeven": breakeven,
+            # Тот же объект, что считал безубыточность — отдельный запрос дал
+            # бы те же цифры и ещё один проход по расходам.
+            "run_rate": breakeven.run_rate,
             "breakeven_pct": min(breakeven_pct, 100),
             "pnl_months": pnl_months,
             "pnl_revenue": pnl_revenue,

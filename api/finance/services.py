@@ -10,10 +10,37 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SRunRate,
     SYearlySummary,
 )
 from api.payment.dao import PaymentTransactionDAO
 from api.users.dao import UserDAO
+from shared.enums.expense_enum import ExpenseCategory
+
+# Категория, по которой судят о полноте данных за месяц: серверы — основная и
+# самая регулярная статья, и если за месяц нет ни одной записи SERVER, значит
+# расходы за него просто ещё не внесены. Домен или реклама могут честно
+# отсутствовать в конкретном месяце, поэтому по ним так судить нельзя.
+COMPLETENESS_CATEGORY = ExpenseCategory.SERVER.value
+
+
+def _margin_pct(revenue: int, expenses: int) -> float:
+    """Считает маржинальность месяца в процентах.
+
+    Args:
+        revenue: Выручка за месяц в рублях.
+        expenses: Расходы за месяц в рублях.
+
+    Returns
+        float: `profit / revenue * 100`. При нулевой выручке и ненулевых
+        расходах — -100.0: месяц, в котором платили и ничего не заработали,
+        убыточен полностью, а прежний 0.0 выглядел нейтральным (#467). При
+        обоих нулях — 0.0, считать там нечего.
+
+    """
+    if revenue:
+        return round((revenue - expenses) / revenue * 100, 2)
+    return -100.0 if expenses else 0.0
 
 
 class FinanceService:
@@ -46,6 +73,10 @@ class FinanceService:
             session=session,
             year=year,
         )
+        by_category = await ExpenseDAO.get_monthly_category_totals(
+            session=session,
+            year=year,
+        )
         revenue_map = dict(revenue_rows)
         expense_map = dict(expense_rows)
         all_months = sorted(set(revenue_map) | set(expense_map))
@@ -55,14 +86,15 @@ class FinanceService:
             rev = revenue_map.get(month, 0)
             exp = expense_map.get(month, 0)
             profit = rev - exp
-            margin = round(profit / rev * 100, 2) if rev else 0.0
             result.append(
                 SMonthlyPnL(
                     month=month,
                     revenue=rev,
                     expenses=exp,
                     profit=profit,
-                    margin_pct=margin,
+                    margin_pct=_margin_pct(revenue=rev, expenses=exp),
+                    expenses_entered=COMPLETENESS_CATEGORY
+                    in by_category.get(month, {}),
                 )
             )
         logger.info("[FINANCE] P&L за {} год: {} месяцев", year, len(result))
@@ -124,15 +156,97 @@ class FinanceService:
         logger.info("[FINANCE] Годовой итог {}: profit={}", year, summary.total_profit)
         return summary
 
+    async def get_run_rate(
+        self,
+        session: AsyncSession,
+        on_date: datetime | None = None,
+    ) -> SRunRate:
+        """Считает текущую стоимость содержания сервиса в месяц.
+
+        Расходы вводятся вручную по одному платежу на запись, поэтому на
+        середину месяца текущий месяц обычно ещё пуст, а его нулевой итог —
+        не факт, а отсутствие данных. Опорным берётся последний месяц, в
+        котором есть хоть одна запись категории SERVER, и возвращается его
+        амортизированный итог.
+
+        Почему именно амортизированный итог месяца, а не «сумма действующих
+        строк»: при модели «одна строка = один платёж» строка не несёт
+        признака «ещё действует», зато амортизация (#468) уже размазала
+        квартальные и годовые платежи помесячно — итог месяца и есть
+        стоимость месяца. Отключённый сервер выпадает сам: по нему просто
+        перестают появляться новые платежи.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            on_date: Дата, на которую считается run-rate (по умолчанию
+                «сейчас» в таймзоне проекта).
+
+        Returns
+            SRunRate: Расходы за опорный месяц, сам опорный месяц и признак
+            того, что он совпадает с текущим.
+
+        """
+        now = on_date or datetime.now(tz=settings_api.core.tzinfo)
+        current_month = f"{now.year:04d}-{now.month:02d}"
+
+        # Опорным может оказаться декабрь прошлого года, если январь ещё не
+        # внесён, поэтому смотрим два года.
+        by_category: dict[str, dict[str, int]] = {}
+        for year in (now.year - 1, now.year):
+            by_category.update(
+                await ExpenseDAO.get_monthly_category_totals(
+                    session=session,
+                    year=year,
+                )
+            )
+
+        entered = sorted(
+            month
+            for month, cats in by_category.items()
+            if month <= current_month and COMPLETENESS_CATEGORY in cats
+        )
+        if not entered:
+            logger.warning(
+                "[FINANCE] Run-rate: нет ни одного месяца с расходами SERVER"
+            )
+            return SRunRate(
+                monthly_expenses=0,
+                reference_month=None,
+                is_current_month=False,
+                by_category={},
+            )
+
+        reference_month = entered[-1]
+        cats = by_category[reference_month]
+        run_rate = SRunRate(
+            monthly_expenses=sum(cats.values()),
+            reference_month=reference_month,
+            is_current_month=reference_month == current_month,
+            by_category=cats,
+        )
+        logger.info(
+            "[FINANCE] Run-rate {} ₽ по месяцу {} (текущий: {})",
+            run_rate.monthly_expenses,
+            reference_month,
+            run_rate.is_current_month,
+        )
+        return run_rate
+
     async def get_breakeven(self, session: AsyncSession) -> SBreakevenInfo:
         """Точка безубыточности: сколько платежей нужно в месяц.
 
         Расчёт:
-        - monthly_expenses = среднемесячные расходы текущего года
-          (сумма расходов / кол-во прошедших месяцев включая текущий).
+        - monthly_expenses = run-rate, расходы за последний внесённый месяц.
         - avg_check = годовой доход / кол-во PAID-транзакций.
         - payments_needed = ceil(monthly_expenses / avg_check).
         - current_monthly_payments = кол-во PAID за текущий месяц.
+
+        До #467 здесь стояло среднее по году (`годовая сумма / число
+        прошедших месяцев`). Расходы вносятся вручную и неравномерно, поэтому
+        среднее размазывало текущую стоимость сервиса по истории, когда парк
+        серверов был вдвое меньше: 4 511 ₽ вместо 8 104 ₽ и 12 платежей до
+        безубыточности вместо 21. Среднее осталось в ответе справочной
+        величиной (`monthly_avg_historical`), но в расчёт не входит.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
@@ -146,13 +260,15 @@ class FinanceService:
         year = now.year
         month = now.month
 
+        run_rate = await self.get_run_rate(session=session, on_date=now)
+        monthly_expenses = run_rate.monthly_expenses
+
         expense_rows = await ExpenseDAO.get_monthly_totals(
             session=session,
             year=year,
         )
         total_expenses = sum(total for _, total in expense_rows)
-        months_passed = month
-        monthly_expenses = total_expenses // months_passed if months_passed else 0
+        monthly_avg_historical = total_expenses // month if month else 0
 
         total_revenue = await PaymentTransactionDAO.get_year_income(
             session=session,
@@ -175,6 +291,8 @@ class FinanceService:
 
         info = SBreakevenInfo(
             monthly_expenses=monthly_expenses,
+            monthly_avg_historical=monthly_avg_historical,
+            run_rate=run_rate,
             avg_check=avg_check,
             payments_needed=payments_needed,
             current_monthly_payments=current_payments,

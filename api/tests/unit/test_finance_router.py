@@ -1,4 +1,4 @@
-"""Тесты для api/finance/router.py — 4 GET-эндпоинта."""
+"""Тесты для api/finance/router.py — 5 GET-эндпоинтов."""
 
 from unittest.mock import AsyncMock
 
@@ -11,6 +11,7 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SRunRate,
     SYearlySummary,
 )
 from api.tests.conftest import fake_admin
@@ -44,7 +45,12 @@ def test_get_pnl_200(client, mock_finance_service):
     """GET /finance/pnl?year=2026 → 200, список P&L."""
     mock_finance_service.get_monthly_pnl.return_value = [
         SMonthlyPnL(
-            month="2026-10", revenue=10000, expenses=3000, profit=7000, margin_pct=70.0
+            month="2026-10",
+            revenue=10000,
+            expenses=3000,
+            profit=7000,
+            margin_pct=70.0,
+            expenses_entered=True,
         )
     ]
 
@@ -89,6 +95,13 @@ def test_get_breakeven_200(client, mock_finance_service):
     """GET /finance/breakeven → 200."""
     mock_finance_service.get_breakeven.return_value = SBreakevenInfo(
         monthly_expenses=10000,
+        monthly_avg_historical=6000,
+        run_rate=SRunRate(
+            monthly_expenses=10000,
+            reference_month="2026-12",
+            is_current_month=True,
+            by_category={"server": 10000},
+        ),
         avg_check=500.0,
         payments_needed=20,
         current_monthly_payments=15,
@@ -99,6 +112,30 @@ def test_get_breakeven_200(client, mock_finance_service):
 
     assert resp.status_code == 200
     assert resp.json()["payments_needed"] == 20
+
+
+# ---------------------------------------------------------------------------
+# GET /finance/run-rate
+# ---------------------------------------------------------------------------
+
+
+def test_get_run_rate_200(client, mock_finance_service):
+    """GET /finance/run-rate → 200 с опорным месяцем."""
+    mock_finance_service.get_run_rate.return_value = SRunRate(
+        monthly_expenses=8104,
+        reference_month="2026-11",
+        is_current_month=False,
+        by_category={"server": 8000, "domain": 104},
+    )
+
+    resp = client.get("/finance/run-rate")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["monthly_expenses"] == 8104
+    assert body["reference_month"] == "2026-11"
+    assert body["is_current_month"] is False
+    mock_finance_service.get_run_rate.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

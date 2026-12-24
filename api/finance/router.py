@@ -11,6 +11,7 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SRunRate,
     SYearlySummary,
 )
 from api.finance.services import FinanceService
@@ -104,6 +105,37 @@ async def get_breakeven(
 
     """
     return await service.get_breakeven(session=session)
+
+
+@router.get(
+    "/run-rate",
+    response_model=SRunRate,
+    status_code=status.HTTP_200_OK,
+    summary="Расходы в месяц (run-rate)",
+    description=(
+        "Текущая стоимость содержания сервиса в месяц — амортизированный итог "
+        "последнего месяца, по которому расходы внесены. Поле "
+        "`is_current_month` говорит, актуальна ли цифра или взята из прошлого "
+        "месяца, потому что текущий ещё не заполнен."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_run_rate(
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> SRunRate:
+    """Возвращает расходы в месяц по run-rate.
+
+    Args:
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        SRunRate: Расходы за опорный месяц и сам опорный месяц.
+
+    """
+    return await service.get_run_rate(session=session)
 
 
 @router.get(

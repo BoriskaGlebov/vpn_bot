@@ -212,6 +212,47 @@ async def test_get_monthly_totals_sorted_by_month(session):
 
 
 # ---------------------------------------------------------------------------
+# get_monthly_category_totals
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_category_totals_splits_by_category(session):
+    """Месяц разложен по категориям, доли внутри категории сложены."""
+    await _add(
+        session,
+        amount=8000,
+        category=ExpenseCategory.SERVER,
+        period_start=date(2026, 12, 1),
+    )
+    await _add(
+        session,
+        amount=1248,
+        category=ExpenseCategory.DOMAIN,
+        period_start=date(2026, 12, 1),
+        recurrence_months=12,
+    )
+
+    totals = await ExpenseDAO.get_monthly_category_totals(session=session, year=2026)
+
+    assert totals == {"2026-12": {"server": 8000, "domain": 104}}
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_category_totals_omits_empty_months(session):
+    """Месяцы без единой доли в выдачу не попадают.
+
+    На этом строится признак «расходы за месяц не внесены»: отсутствие ключа
+    и ноль — разные вещи.
+    """
+    await _add(session, amount=500, period_start=date(2026, 6, 1))
+
+    totals = await ExpenseDAO.get_monthly_category_totals(session=session, year=2026)
+
+    assert list(totals) == ["2026-06"]
+
+
+# ---------------------------------------------------------------------------
 # get_yearly_by_category
 # ---------------------------------------------------------------------------
 

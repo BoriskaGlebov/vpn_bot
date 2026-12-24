@@ -2,6 +2,35 @@
 
 {% block content %}
 
+{# ── Плашка неполных данных ───────────────────────────────────────────────
+   Расходы вносятся вручную, поэтому пустой текущий месяц — это «ещё не
+   внесли», а не «не платили». Без этой плашки месяц выглядел прибыльным. #}
+
+{% if not run_rate.reference_month %}
+<div class="col-12">
+    <div class="alert alert-danger" role="alert">
+        <h4 class="alert-title">Расходы не внесены ни за один месяц</h4>
+        <div class="text-muted">
+            Пока нет ни одной записи категории «Сервер», прибыль и
+            безубыточность на этой странице считать нельзя.
+        </div>
+    </div>
+</div>
+{% elif not run_rate.is_current_month %}
+<div class="col-12">
+    <div class="alert alert-warning" role="alert">
+        <h4 class="alert-title">
+            Расходы за {{ current_month }} не внесены
+        </h4>
+        <div class="text-muted">
+            «Расходы в месяц» и безубыточность посчитаны по последнему
+            заполненному месяцу — {{ run_rate.reference_month }}. Прибыль за
+            текущий месяц в графике P&amp;L завышена, пока расходы не внесены.
+        </div>
+    </div>
+</div>
+{% endif %}
+
 {# ── Ряд 1: карточки-итоги ─────────────────────────────────────────────── #}
 
 <div class="col-sm-6 col-lg-3">
@@ -22,7 +51,11 @@
             <div class="subheader">Расходы за {{ year }}</div>
             <div class="h1 mb-0">{{ "{:,}".format(summary.total_expenses).replace(",", " ") }} ₽</div>
             <div class="text-muted">
-                Текущий месяц: {{ "{:,}".format(current_month_exp).replace(",", " ") }} ₽
+                {% if current_month_expenses_entered %}
+                    Текущий месяц: {{ "{:,}".format(current_month_exp).replace(",", " ") }} ₽
+                {% else %}
+                    <span class="text-warning">Текущий месяц не внесён</span>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -52,7 +85,41 @@
     </div>
 </div>
 
-{# ── Ряд 1б: конверсия ────────────────────────────────────────────────── #}
+{# ── Ряд 1б: run-rate и конверсия ─────────────────────────────────────── #}
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">Расходы в месяц</div>
+            <div class="h1 mb-0">
+                {{ "{:,}".format(run_rate.monthly_expenses).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                {% if run_rate.reference_month %}
+                    По месяцу {{ run_rate.reference_month }}{% if not run_rate.is_current_month %}
+                        <span class="text-warning">(не текущий)</span>
+                    {% endif %}
+                {% else %}
+                    <span class="text-danger">нет данных</span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">Среднее по {{ year }} (справочно)</div>
+            <div class="h1 mb-0 text-muted">
+                {{ "{:,}".format(breakeven.monthly_avg_historical).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                Смешивает месяцы, когда парк был меньше — в расчёт не идёт
+            </div>
+        </div>
+    </div>
+</div>
 
 <div class="col-sm-6 col-lg-3">
     <div class="card">
@@ -112,7 +179,7 @@
         <div class="card-header"><h3 class="card-title">Безубыточность</h3></div>
         <div class="card-body">
             <div class="mb-3">
-                <div class="subheader">Расходы / мес</div>
+                <div class="subheader">Расходы / мес (run-rate)</div>
                 <div class="h3">{{ "{:,}".format(breakeven.monthly_expenses).replace(",", " ") }} ₽</div>
             </div>
             <div class="mb-3">

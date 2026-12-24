@@ -1,5 +1,7 @@
-"""Тесты для api/finance/services.py — FinanceService (4 метода)."""
+"""Тесты для api/finance/services.py — FinanceService."""
 
+import math
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,6 +29,9 @@ async def test_get_monthly_pnl_merges_revenue_and_expenses(service, mock_session
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-10", 10000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 3000)])
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-10": {"server": 3000}}
+        )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
 
@@ -35,6 +40,7 @@ async def test_get_monthly_pnl_merges_revenue_and_expenses(service, mock_session
     assert result[0].revenue == 10000
     assert result[0].expenses == 3000
     assert result[0].profit == 7000
+    assert result[0].expenses_entered is True
 
 
 @pytest.mark.asyncio
@@ -46,6 +52,9 @@ async def test_get_monthly_pnl_different_months(service, mock_session):
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-10", 10000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-11", 3000)])
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-11": {"server": 3000}}
+        )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
 
@@ -53,6 +62,86 @@ async def test_get_monthly_pnl_different_months(service, mock_session):
     assert "2026-10" in months
     assert "2026-11" in months
     assert len(result) == 2
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_pnl_marks_month_without_server_expenses(
+    service, mock_session
+):
+    """Месяц с выручкой и без записей SERVER помечен как «расходы не внесены».
+
+    Именно этот случай давал на дашборде «Текущий месяц: 0 ₽» и фиктивную
+    прибыль (#467).
+    """
+    with (
+        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
+        patch("api.finance.services.ExpenseDAO") as exp_dao,
+    ):
+        pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-12", 5000)])
+        exp_dao.get_monthly_totals = AsyncMock(return_value=[])
+        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+
+        result = await service.get_monthly_pnl(session=mock_session, year=2026)
+
+    assert result[0].expenses == 0
+    assert result[0].expenses_entered is False
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_pnl_domain_only_month_is_not_entered(service, mock_session):
+    """Месяц, где есть только домен, полным не считается.
+
+    Домен или реклама могут честно отсутствовать в конкретном месяце, а вот
+    серверы оплачиваются всегда — полнота проверяется только по SERVER.
+    """
+    with (
+        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
+        patch("api.finance.services.ExpenseDAO") as exp_dao,
+    ):
+        pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-12", 5000)])
+        exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-12", 200)])
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-12": {"domain": 200}}
+        )
+
+        result = await service.get_monthly_pnl(session=mock_session, year=2026)
+
+    assert result[0].expenses_entered is False
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_pnl_margin_minus_100_without_revenue(service, mock_session):
+    """Месяц с расходами и без выручки убыточен на 100%, а не нейтрален."""
+    with (
+        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
+        patch("api.finance.services.ExpenseDAO") as exp_dao,
+    ):
+        pay_dao.get_monthly_revenue = AsyncMock(return_value=[])
+        exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-02", 8104)])
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-02": {"server": 8104}}
+        )
+
+        result = await service.get_monthly_pnl(session=mock_session, year=2026)
+
+    assert result[0].profit == -8104
+    assert result[0].margin_pct == -100.0
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_pnl_margin_zero_when_nothing_happened(service, mock_session):
+    """Месяц без выручки и без расходов — 0%, считать там нечего."""
+    with (
+        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
+        patch("api.finance.services.ExpenseDAO") as exp_dao,
+    ):
+        pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-02", 0)])
+        exp_dao.get_monthly_totals = AsyncMock(return_value=[])
+        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+
+        result = await service.get_monthly_pnl(session=mock_session, year=2026)
+
+    assert result[0].margin_pct == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -103,34 +192,142 @@ async def test_get_yearly_summary_zero_division(service, mock_session):
 
 
 # ---------------------------------------------------------------------------
+# get_run_rate
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_uses_current_month_when_entered(service, mock_session):
+    """Если расходы за текущий месяц внесены, run-rate берётся из него."""
+    with patch("api.finance.services.ExpenseDAO") as exp_dao:
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={
+                "2026-11": {"server": 7000},
+                "2026-12": {"server": 8000, "domain": 104},
+            }
+        )
+
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 24),
+        )
+
+    assert result.monthly_expenses == 8104
+    assert result.reference_month == "2026-12"
+    assert result.is_current_month is True
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_falls_back_to_last_entered_month(service, mock_session):
+    """Пустой текущий месяц не обнуляет run-rate, а берётся прошлый.
+
+    Расходы вносятся вручную, поэтому 24-го числа текущий месяц обычно ещё
+    пуст — показывать 0 ₽ значит врать (#467, дефект 2).
+    """
+    with patch("api.finance.services.ExpenseDAO") as exp_dao:
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-11": {"server": 8104}}
+        )
+
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 24),
+        )
+
+    assert result.monthly_expenses == 8104
+    assert result.reference_month == "2026-11"
+    assert result.is_current_month is False
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_ignores_future_months(service, mock_session):
+    """Месяцы позже текущего опорными не становятся."""
+    with patch("api.finance.services.ExpenseDAO") as exp_dao:
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={
+                "2026-11": {"server": 8104},
+                "2027-03": {"server": 99999},
+            }
+        )
+
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 24),
+        )
+
+    assert result.reference_month == "2026-11"
+    assert result.monthly_expenses == 8104
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_skips_months_without_server_category(service, mock_session):
+    """Месяц с одним доменом опорным не считается — это неполные данные."""
+    with patch("api.finance.services.ExpenseDAO") as exp_dao:
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={
+                "2026-10": {"server": 8104},
+                "2026-11": {"domain": 200},
+            }
+        )
+
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 24),
+        )
+
+    assert result.reference_month == "2026-10"
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_without_any_data(service, mock_session):
+    """Без единой записи SERVER run-rate нулевой и честно это сообщает."""
+    with patch("api.finance.services.ExpenseDAO") as exp_dao:
+        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 24),
+        )
+
+    assert result.monthly_expenses == 0
+    assert result.reference_month is None
+    assert result.is_current_month is False
+
+
+# ---------------------------------------------------------------------------
 # get_breakeven
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_get_breakeven(service, mock_session):
-    """Точка безубыточности: payments_needed = ceil(monthly_expenses / avg_check)."""
-    import math
+async def test_get_breakeven_uses_run_rate_not_yearly_average(service, mock_session):
+    """Безубыточность считается от run-rate, а не от среднего по году.
 
+    Это и есть дефект #467: годовая сумма 30 000 ₽ за 10 прошедших месяцев
+    давала 3 000 ₽/мес, тогда как сервис стоит 8 104 ₽/мес.
+    """
     with (
         patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
         patch("api.finance.services.ExpenseDAO") as exp_dao,
         patch("api.finance.services.datetime") as mock_dt,
     ):
-        from datetime import timezone
-
         mock_dt.now.return_value = MagicMock(year=2026, month=10)
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 30000)])
+        exp_dao.get_monthly_category_totals = AsyncMock(
+            return_value={"2026-10": {"server": 8104}}
+        )
         pay_dao.get_year_income = AsyncMock(return_value=100000)
         pay_dao.count_paid_transactions = AsyncMock(return_value=200)
         pay_dao.count_monthly_payments = AsyncMock(return_value=15)
 
         result = await service.get_breakeven(session=mock_session)
 
-    monthly_expenses = 30000 // 10
     avg_check = round(100000 / 200, 2)
-    expected_needed = math.ceil(monthly_expenses / avg_check)
-    assert result.payments_needed == expected_needed
+    assert result.monthly_expenses == 8104
+    assert result.payments_needed == math.ceil(8104 / avg_check)
+    # Среднее по году сохранено справочно, но в расчёт не входит.
+    assert result.monthly_avg_historical == 30000 // 10
+    assert result.payments_needed != math.ceil(3000 / avg_check)
     assert result.current_monthly_payments == 15
 
 
@@ -144,6 +341,7 @@ async def test_get_breakeven_zero_avg_check(service, mock_session):
     ):
         mock_dt.now.return_value = MagicMock(year=2026, month=10)
         exp_dao.get_monthly_totals = AsyncMock(return_value=[])
+        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
         pay_dao.get_year_income = AsyncMock(return_value=0)
         pay_dao.count_paid_transactions = AsyncMock(return_value=0)
         pay_dao.count_monthly_payments = AsyncMock(return_value=0)
