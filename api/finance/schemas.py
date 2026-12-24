@@ -35,7 +35,17 @@ class SYearlySummary(BaseModel):
         total_expenses: Общие расходы в рублях.
         total_profit: Прибыль в рублях.
         avg_check: Средний чек PAID-транзакций.
-        arpu: Выручка / кол-во уникальных плательщиков.
+        mrr: Месячная регулярная выручка — последние платежи действующих
+            абонентов, приведённые к месяцу. В отличие от `total_revenue`
+            (кассы) не прыгает от годовых платежей.
+        arpu: Выручка на абонента в месяц (`mrr / active_subscriptions`).
+            До #467 здесь лежал годовой ARPPU — 920 ₽ против реальных 103 ₽,
+            и его визуально сравнивали с месячными расходами.
+        arppu_yearly: Сколько в среднем заплатил один платящий за год
+            (`total_revenue / paying_users`). Прежнее значение поля `arpu`,
+            переименованное под свой настоящий смысл.
+        active_subscriptions: Кол-во действующих подписок — знаменатель ARPU.
+        sold_subscription_months: Сумма проданных абонент-месяцев за год.
         paying_users: Кол-во уникальных плательщиков.
         total_users: Общее кол-во пользователей.
         conversion_pct: paying_users / total_users * 100.
@@ -47,7 +57,11 @@ class SYearlySummary(BaseModel):
     total_expenses: int
     total_profit: int
     avg_check: float
+    mrr: int
     arpu: float
+    arppu_yearly: float
+    active_subscriptions: int
+    sold_subscription_months: int
     paying_users: int
     total_users: int
     conversion_pct: float

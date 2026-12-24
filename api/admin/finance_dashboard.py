@@ -49,6 +49,10 @@ class FinanceDashboardView(BaseView):
         )
 
         pnl_months = [p.month for p in pnl]
+        # MRR — срез на сейчас, а не ряд по месяцам: тянется ровной линией
+        # через весь график, чтобы пики кассы от годовых платежей было видно
+        # на её фоне.
+        pnl_mrr = [summary.mrr] * len(pnl_months)
         pnl_revenue = [p.revenue for p in pnl]
         pnl_expenses = [p.expenses for p in pnl]
         pnl_profit = [p.profit for p in pnl]
@@ -76,6 +80,7 @@ class FinanceDashboardView(BaseView):
             "run_rate": breakeven.run_rate,
             "breakeven_pct": min(breakeven_pct, 100),
             "pnl_months": pnl_months,
+            "pnl_mrr": pnl_mrr,
             "pnl_revenue": pnl_revenue,
             "pnl_expenses": pnl_expenses,
             "pnl_profit": pnl_profit,

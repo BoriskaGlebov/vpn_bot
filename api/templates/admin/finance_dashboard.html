@@ -78,14 +78,45 @@
 <div class="col-sm-6 col-lg-3">
     <div class="card">
         <div class="card-body">
-            <div class="subheader">ARPU / Средний чек</div>
+            <div class="subheader">ARPU, ₽/мес</div>
             <div class="h1 mb-0">{{ "%.0f"|format(summary.arpu) }} ₽</div>
-            <div class="text-muted">Средний чек: {{ "%.0f"|format(summary.avg_check) }} ₽</div>
+            <div class="text-muted">
+                С абонента в месяц · {{ summary.active_subscriptions }} активных
+            </div>
         </div>
     </div>
 </div>
 
-{# ── Ряд 1б: run-rate и конверсия ─────────────────────────────────────── #}
+{# ── Ряд 1б: MRR, run-rate и конверсия ───────────────────────────────── #}
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">MRR</div>
+            <div class="h1 mb-0">
+                {{ "{:,}".format(summary.mrr).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                Подписочная выручка в месяц, без пиков от годовых платежей
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">ARPPU за {{ year }}</div>
+            <div class="h1 mb-0 text-muted">
+                {{ "%.0f"|format(summary.arppu_yearly) }} ₽
+            </div>
+            <div class="text-muted">
+                Сколько заплатил один платящий за год · средний чек
+                {{ "%.0f"|format(summary.avg_check) }} ₽
+            </div>
+        </div>
+    </div>
+</div>
 
 <div class="col-sm-6 col-lg-3">
     <div class="card">
@@ -269,6 +300,19 @@
                     pointRadius: 4,
                     pointBackgroundColor: '#4f46e5',
                     order: 1,
+                },
+                {
+                    {# Ровная линия: MRR — текущий срез, а не история по
+                       месяцам. Нужна рядом с кассой, чтобы было видно, что
+                       пики дохода — это годовые платежи, а не приток. #}
+                    label: 'MRR (сейчас)',
+                    data: {{ pnl_mrr | tojson }},
+                    type: 'line',
+                    borderColor: '#f59f00',
+                    borderDash: [6, 4],
+                    fill: false,
+                    pointRadius: 0,
+                    order: 0,
                 },
             ],
         },

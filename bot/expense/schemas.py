@@ -15,7 +15,12 @@ class SYearlySummary(BaseModel):
     total_expenses: int
     total_profit: int
     avg_check: float
+    mrr: int
+    # arpu — рубли с абонента в месяц; годовой ARPPU лежит отдельно (#470).
     arpu: float
+    arppu_yearly: float
+    active_subscriptions: int
+    sold_subscription_months: int
     paying_users: int
     total_users: int
     conversion_pct: float

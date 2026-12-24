@@ -149,45 +149,85 @@ async def test_get_monthly_pnl_margin_zero_when_nothing_happened(service, mock_s
 # ---------------------------------------------------------------------------
 
 
+def _patch_summary_daos(
+    *,
+    year_income=100000,
+    paying_users=50,
+    paid_transactions=200,
+    total_users=200,
+    mrr=6489,
+    active_subs=63,
+    sold_months=712,
+):
+    """Собирает патчи DAO для get_yearly_summary с разумными дефолтами."""
+    pay = patch("api.finance.services.PaymentTransactionDAO")
+    exp = patch("api.finance.services.ExpenseDAO")
+    usr = patch("api.finance.services.UserDAO")
+    sub = patch("api.finance.services.SubscriptionDAO")
+    pay_dao, exp_dao, user_dao, sub_dao = (
+        pay.start(),
+        exp.start(),
+        usr.start(),
+        sub.start(),
+    )
+    pay_dao.get_year_income = AsyncMock(return_value=year_income)
+    pay_dao.count_paying_users = AsyncMock(return_value=paying_users)
+    pay_dao.count_paid_transactions = AsyncMock(return_value=paid_transactions)
+    pay_dao.get_mrr = AsyncMock(return_value=mrr)
+    pay_dao.get_sold_subscription_months = AsyncMock(return_value=sold_months)
+    exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 30000)])
+    user_dao.count_all = AsyncMock(return_value=total_users)
+    sub_dao.count_active = AsyncMock(return_value=active_subs)
+    return [pay, exp, usr, sub]
+
+
 @pytest.mark.asyncio
-async def test_get_yearly_summary_calculates_metrics(service, mock_session):
-    """Годовой итог: avg_check, arpu и conversion вычисляются правильно."""
-    with (
-        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
-        patch("api.finance.services.ExpenseDAO") as exp_dao,
-        patch("api.finance.services.UserDAO") as user_dao,
-    ):
-        pay_dao.get_year_income = AsyncMock(return_value=100000)
-        exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 30000)])
-        pay_dao.count_paying_users = AsyncMock(return_value=50)
-        pay_dao.count_paid_transactions = AsyncMock(return_value=200)
-        user_dao.count_all = AsyncMock(return_value=200)
+async def test_get_yearly_summary_arpu_is_monthly_per_subscriber(service, mock_session):
+    """ARPU — это MRR на действующую подписку, а не годовой ARPPU.
 
+    На проде 2026-12 карточка показывала 920 ₽ (годовой ARPPU) рядом с
+    месячными расходами 8 104 ₽ — сравнение напрашивалось и давало неверный
+    вывод о запасе прочности (#467, дефект 3).
+    """
+    patches = _patch_summary_daos(mrr=6489, active_subs=63)
+    try:
         result = await service.get_yearly_summary(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
 
-    assert result.avg_check == round(100000 / 200, 2)
-    assert result.arpu == round(100000 / 50, 2)
+    assert result.mrr == 6489
+    assert result.active_subscriptions == 63
+    assert result.arpu == round(6489 / 63, 2)
+    # Годовая величина никуда не делась, но теперь зовётся своим именем.
+    assert result.arppu_yearly == round(100000 / 50, 2)
+    assert result.arpu != result.arppu_yearly
+    assert result.sold_subscription_months == 712
     assert result.conversion_pct == round(50 / 200 * 100, 2)
+    assert result.avg_check == round(100000 / 200, 2)
 
 
 @pytest.mark.asyncio
 async def test_get_yearly_summary_zero_division(service, mock_session):
-    """Нулевые paying_users и total_users не вызывают ZeroDivisionError."""
-    with (
-        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
-        patch("api.finance.services.ExpenseDAO") as exp_dao,
-        patch("api.finance.services.UserDAO") as user_dao,
-    ):
-        pay_dao.get_year_income = AsyncMock(return_value=0)
-        exp_dao.get_monthly_totals = AsyncMock(return_value=[])
-        pay_dao.count_paying_users = AsyncMock(return_value=0)
-        pay_dao.count_paid_transactions = AsyncMock(return_value=0)
-        user_dao.count_all = AsyncMock(return_value=0)
-
+    """Нулевые активные подписки и плательщики не вызывают ZeroDivisionError."""
+    patches = _patch_summary_daos(
+        year_income=0,
+        paying_users=0,
+        paid_transactions=0,
+        total_users=0,
+        mrr=0,
+        active_subs=0,
+        sold_months=0,
+    )
+    try:
         result = await service.get_yearly_summary(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
 
     assert result.avg_check == 0.0
     assert result.arpu == 0.0
+    assert result.arppu_yearly == 0.0
     assert result.conversion_pct == 0.0
 
 

@@ -14,6 +14,7 @@ from api.finance.schemas import (
     SYearlySummary,
 )
 from api.payment.dao import PaymentTransactionDAO
+from api.subscription.dao import SubscriptionDAO
 from api.users.dao import UserDAO
 from shared.enums.expense_enum import ExpenseCategory
 
@@ -105,7 +106,13 @@ class FinanceService:
         session: AsyncSession,
         year: int,
     ) -> SYearlySummary:
-        """Годовой финансовый итог: доход, расход, ARPU, средний чек, конверсия.
+        """Годовой финансовый итог: доход, расход, MRR, ARPU, конверсия.
+
+        ARPU считается как `MRR / действующие подписки` — рубли с абонента в
+        месяц. До #467 этим именем звался годовой ARPPU (`выручка / платящие`),
+        который на дашборде стоял рядом с месячными расходами: 920 ₽ против
+        8 104 ₽ выглядели как огромный запас, хотя сравнивать их нельзя.
+        Годовая величина сохранена под честным именем `arppu_yearly`.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
@@ -136,10 +143,18 @@ class FinanceService:
 
         total_users = await UserDAO.count_all(session)
 
+        mrr = await PaymentTransactionDAO.get_mrr(session=session)
+        active_subscriptions = await SubscriptionDAO.count_active(session=session)
+        sold_months = await PaymentTransactionDAO.get_sold_subscription_months(
+            session=session,
+            year=year,
+        )
+
         avg_check = (
             round(total_revenue / paid_transactions, 2) if paid_transactions else 0.0
         )
-        arpu = round(total_revenue / paying_users, 2) if paying_users else 0.0
+        arpu = round(mrr / active_subscriptions, 2) if active_subscriptions else 0.0
+        arppu_yearly = round(total_revenue / paying_users, 2) if paying_users else 0.0
         conversion = round(paying_users / total_users * 100, 2) if total_users else 0.0
 
         summary = SYearlySummary(
@@ -148,7 +163,11 @@ class FinanceService:
             total_expenses=total_expenses,
             total_profit=total_revenue - total_expenses,
             avg_check=avg_check,
+            mrr=mrr,
             arpu=arpu,
+            arppu_yearly=arppu_yearly,
+            active_subscriptions=active_subscriptions,
+            sold_subscription_months=sold_months,
             paying_users=paying_users,
             total_users=total_users,
             conversion_pct=conversion,
