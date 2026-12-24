@@ -113,6 +113,14 @@ class SettingsAPI(SettingsCommon):
             колонки «Страна» в админке (`api/vpn/locations.py`) — раньше флаг
             и страна были продублированы картами в коде (#441).
 
+        cascade_entry_node (str | None):
+            Имя входной ноды каскада из `[awgr] entry_node` того же конфига.
+            Конфиги режима «RU авто» хранятся с `node_name = RU_AUTO_NODE`, но
+            физически живут на этой ноде, поэтому в разрезе расходов по нодам
+            (#472) они засчитываются ей. Без этого вход каскада показывал бы
+            ноль абонентов при полной стоимости и попадал в список
+            простаивающих серверов. `None` — каскад в конфиге не описан.
+
     """
 
     core: SettingsApp = Field(default_factory=SettingsApp)
@@ -126,6 +134,7 @@ class SettingsAPI(SettingsCommon):
     admin_panel_password_hash: SecretStr = SecretStr("")
     vpn_node_names: frozenset[str] = frozenset()
     vpn_node_display: dict[str, NodeDisplay] = {}
+    cascade_entry_node: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -138,6 +147,9 @@ class SettingsAPI(SettingsCommon):
             display = extract_node_display(values)
             if display:
                 values.setdefault("vpn_node_display", display)
+            entry_node = values.get("awgr", {}).get("entry_node")
+            if entry_node:
+                values.setdefault("cascade_entry_node", entry_node)
         return values
 
 

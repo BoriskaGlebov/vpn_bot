@@ -11,6 +11,7 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SNodeCost,
     SRunRate,
     SUnitEconomics,
     SYearlySummary,
@@ -138,6 +139,36 @@ async def get_unit_economics(
 
     """
     return await service.get_unit_economics(session=session, year=year)
+
+
+@router.get(
+    "/node-costs",
+    response_model=list[SNodeCost],
+    status_code=status.HTTP_200_OK,
+    summary="Расходы в разрезе нод",
+    description=(
+        "Расход на ноду и число активных конфигов на ней. Ноды с расходом и "
+        "нулём конфигов идут первыми — это простаивающие серверы. Конфиги "
+        "каскада засчитаны входной ноде, на которой физически живут."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_node_costs(
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> list[SNodeCost]:
+    """Возвращает разрез расходов по нодам.
+
+    Args:
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        list[SNodeCost]: Строки разреза, простаивающие ноды первыми.
+
+    """
+    return await service.get_node_costs(session=session)
 
 
 @router.get(

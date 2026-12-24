@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from loguru import logger
+from sqlalchemy import func, select
 from sqlalchemy import update as sqlalchemy_update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,32 @@ class VPNConfigDAO(BaseDAO[VPNConfig]):
     """DAO для работы с VPN-конфигами пользователей."""
 
     model = VPNConfig
+
+    @classmethod
+    async def count_active_by_node(cls, session: AsyncSession) -> dict[str | None, int]:
+        """Возвращает количество активных конфигов в разрезе ноды.
+
+        Знаменатель для «расход на ноду ÷ абонентов на ноде» (#472).
+        Учитываются только конфиги в статусе ACTIVE: помеченные на удаление и
+        удалённые нагрузку на сервер больше не создают.
+
+        Конфиги без ноды (подписка Remnawave — одна панель на все локации)
+        приходят под ключом `None` и ни на какую ноду не относятся.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+
+        Returns
+            dict[str | None, int]: `{'ru': 64, 'de': 40, None: 12}`.
+
+        """
+        query = (
+            select(cls.model.node_name, func.count())
+            .where(cls.model.status == VPNConfigStatus.ACTIVE)
+            .group_by(cls.model.node_name)
+        )
+        result = await session.execute(query)
+        return {node_name: int(count) for node_name, count in result.all()}
 
     @classmethod
     async def get_limit_status(

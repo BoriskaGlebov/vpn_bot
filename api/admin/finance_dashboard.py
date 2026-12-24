@@ -29,6 +29,7 @@ class FinanceDashboardView(BaseView):
             summary = await service.get_yearly_summary(session=session, year=year)
             breakeven = await service.get_breakeven(session=session)
             unit = await service.get_unit_economics(session=session, year=year)
+            node_costs = await service.get_node_costs(session=session)
             trend = await service.get_trend(session=session, months=6)
             expense_by_cat = await ExpenseDAO.get_yearly_by_category(
                 session=session,
@@ -77,6 +78,7 @@ class FinanceDashboardView(BaseView):
             "current_month_expenses_entered": current_month_expenses_entered,
             "breakeven": breakeven,
             "unit": unit,
+            "node_costs": node_costs,
             # Тот же объект, что считал безубыточность — отдельный запрос дал
             # бы те же цифры и ещё один проход по расходам.
             "run_rate": breakeven.run_rate,

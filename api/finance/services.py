@@ -10,6 +10,7 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SNodeCost,
     SRunRate,
     SUnitEconomics,
     SYearlySummary,
@@ -17,7 +18,9 @@ from api.finance.schemas import (
 from api.payment.dao import PaymentTransactionDAO
 from api.subscription.dao import SubscriptionDAO
 from api.users.dao import UserDAO
+from api.vpn.dao import VPNConfigDAO
 from shared.enums.expense_enum import ExpenseCategory
+from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
 
 # Категория, по которой судят о полноте данных за месяц: серверы — основная и
 # самая регулярная статья, и если за месяц нет ни одной записи SERVER, значит
@@ -328,6 +331,107 @@ class FinanceService:
             economics.margin_per_sub,
         )
         return economics
+
+    async def get_node_costs(
+        self,
+        session: AsyncSession,
+        on_date: datetime | None = None,
+    ) -> list[SNodeCost]:
+        """Считает расход на ноду и нагрузку на неё в абонентах.
+
+        Опорный месяц берётся тот же, что у `get_run_rate`: иначе сумма строк
+        таблицы не сошлась бы с карточкой «Расходы в месяц» на той же
+        странице.
+
+        Конфиги режима «RU авто» хранятся с `node_name = RU_AUTO_NODE`, но
+        подключаются к входной ноде каскада и нагружают именно её, поэтому
+        засчитываются ей (`cascade_entry_node`). Без этого вход каскада
+        показывал бы полную стоимость при нуле абонентов и возглавлял список
+        простаивающих серверов, а «ru_auto» висел бы бесплатной строкой.
+
+        Сортировка: сначала ноды с расходом и нулём конфигов — ради них
+        разрез и нужен, — затем по убыванию цены за конфиг.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            on_date: Дата расчёта (по умолчанию «сейчас»).
+
+        Returns
+            list[SNodeCost]: Строки разреза, простаивающие ноды первыми.
+
+        """
+        now = on_date or datetime.now(tz=settings_api.core.tzinfo)
+        run_rate = await self.get_run_rate(session=session, on_date=now)
+        if run_rate.reference_month is None:
+            logger.warning("[FINANCE] Разрез по нодам: расходы не внесены")
+            return []
+
+        year = int(run_rate.reference_month[:4])
+        by_month = await ExpenseDAO.get_monthly_node_totals(session=session, year=year)
+        costs = by_month.get(run_rate.reference_month, {})
+        configs = await VPNConfigDAO.count_active_by_node(session=session)
+
+        entry_node = settings_api.cascade_entry_node
+        cascade_configs = configs.pop(RU_AUTO_NODE, 0)
+        if cascade_configs and entry_node:
+            configs[entry_node] = configs.get(entry_node, 0) + cascade_configs
+        elif cascade_configs:
+            # Каскад выдаёт конфиги, но входная нода в конфиге api не описана
+            # ([awgr] отсутствует) — отнести их не к чему. Строка остаётся
+            # отдельной, чтобы абоненты не потерялись из разреза совсем.
+            configs[RU_AUTO_NODE] = cascade_configs
+            logger.warning(
+                "[FINANCE] Разрез по нодам: {} каскадных конфигов не отнесены "
+                "к ноде — [awgr] entry_node не задан в конфиге api",
+                cascade_configs,
+            )
+
+        display = settings_api.vpn_node_display
+        rows: list[SNodeCost] = []
+        for node_name in set(costs) | set(configs):
+            monthly_cost = costs.get(node_name, 0)
+            active = configs.get(node_name, 0)
+            if node_name is None:
+                location = "Без привязки к ноде"
+            elif node_name == RU_AUTO_NODE:
+                location = RU_AUTO_LOCATION
+            elif node_name in display:
+                location = display[node_name].country_with_flag
+            else:
+                location = node_name
+            rows.append(
+                SNodeCost(
+                    node_name=node_name,
+                    location=location,
+                    monthly_cost=monthly_cost,
+                    active_configs=active,
+                    cost_per_config=(
+                        round(monthly_cost / active, 2) if active else None
+                    ),
+                    # Расходы без ноды (домен, AI, реклама) конфигов не имеют
+                    # по своей природе — это не простаивающий сервер, и
+                    # красить их в тревогу значит приучить игнорировать её.
+                    is_idle=(
+                        node_name is not None and bool(monthly_cost) and not active
+                    ),
+                )
+            )
+
+        rows.sort(
+            key=lambda row: (
+                not row.is_idle,
+                -(row.cost_per_config or 0),
+                -row.monthly_cost,
+            )
+        )
+        idle = [row.node_name for row in rows if row.is_idle]
+        logger.info(
+            "[FINANCE] Разрез по нодам за {}: {} строк, простаивают: {}",
+            run_rate.reference_month,
+            len(rows),
+            idle or "нет",
+        )
+        return rows
 
     async def get_breakeven(self, session: AsyncSession) -> SBreakevenInfo:
         """Точка безубыточности: сколько платежей нужно в месяц.

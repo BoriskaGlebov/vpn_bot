@@ -1,4 +1,4 @@
-"""Тесты для api/finance/router.py — 6 GET-эндпоинтов."""
+"""Тесты для api/finance/router.py — 7 GET-эндпоинтов."""
 
 from unittest.mock import AsyncMock
 
@@ -11,6 +11,7 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SNodeCost,
     SRunRate,
     SUnitEconomics,
     SYearlySummary,
@@ -145,6 +146,41 @@ def test_get_unit_economics_200(client, mock_finance_service):
     assert body["margin_per_sub"] == -25.27
     assert body["breakeven_subscriptions"] == 79
     mock_finance_service.get_unit_economics.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# GET /finance/node-costs
+# ---------------------------------------------------------------------------
+
+
+def test_get_node_costs_200(client, mock_finance_service):
+    """GET /finance/node-costs → 200, простаивающая нода первой."""
+    mock_finance_service.get_node_costs.return_value = [
+        SNodeCost(
+            node_name="nyc",
+            location="nyc",
+            monthly_cost=1062,
+            active_configs=0,
+            cost_per_config=None,
+            is_idle=True,
+        ),
+        SNodeCost(
+            node_name="ru",
+            location="\U0001f1f7\U0001f1fa Россия",
+            monthly_cost=1764,
+            active_configs=64,
+            cost_per_config=27.56,
+            is_idle=False,
+        ),
+    ]
+
+    resp = client.get("/finance/node-costs")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body[0]["is_idle"] is True
+    assert body[0]["cost_per_config"] is None
+    mock_finance_service.get_node_costs.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

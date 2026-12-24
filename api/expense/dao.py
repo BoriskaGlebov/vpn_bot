@@ -161,6 +161,44 @@ class ExpenseDAO(BaseDAO[Expense]):
         return {month: dict(by_cat) for month, by_cat in totals.items()}
 
     @classmethod
+    async def get_monthly_node_totals(
+        cls,
+        session: AsyncSession,
+        year: int,
+    ) -> dict[str, dict[str | None, int]]:
+        """Возвращает амортизированные расходы в разрезе месяц × нода.
+
+        Нужен разрезу «расход на ноду ÷ активные конфиги на ноде» (#472) —
+        именно он находит простаивающие серверы. Расходы без привязки к ноде
+        (домен, AI, реклама) приходят под ключом `None`: сваливать их на
+        какую-то ноду нельзя, а терять — значит разойтись с run-rate.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            year: Год агрегации.
+
+        Returns
+            dict[str, dict[str | None, int]]: `{'2026-12': {'ru': 1764,
+            None: 245}}` — только месяцы, в которых есть хоть одна доля.
+
+        """
+        query = select(
+            cls.model.node_name,
+            cls.model.amount,
+            cls.model.period_start,
+            cls.model.recurrence_months,
+        ).where(cls.model.period_start <= date(year, 12, 31))
+        result = await session.execute(query)
+
+        prefix = f"{year:04d}-"
+        totals: dict[str, dict[str | None, int]] = defaultdict(lambda: defaultdict(int))
+        for node_name, amount, period_start, recurrence_months in result.all():
+            for month, share in amortize(amount, period_start, recurrence_months):
+                if month.startswith(prefix):
+                    totals[month][node_name] += share
+        return {month: dict(by_node) for month, by_node in totals.items()}
+
+    @classmethod
     async def get_yearly_by_category(
         cls,
         session: AsyncSession,
