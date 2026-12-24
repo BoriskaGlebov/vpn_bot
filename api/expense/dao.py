@@ -1,10 +1,42 @@
+from collections import defaultdict
 from datetime import date
 
-from sqlalchemy import func, literal_column, select
+from dateutil.relativedelta import relativedelta
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.core.dao.base import BaseDAO
 from api.expense.models import Expense
+
+
+def amortize(
+    amount: int,
+    period_start: date,
+    recurrence_months: int,
+) -> list[tuple[str, int]]:
+    """Раскладывает платёж на месячные доли по месяцам, которые он покрывает.
+
+    Остаток от деления раздаётся первым месяцам по рублю, поэтому сумма долей
+    равна `amount` точно: иначе годовой платёж 1 000 ₽ при делении на 12 терял
+    бы 4 ₽ в год, и годовой итог расходов не сходился бы со счётом хостера.
+
+    Args:
+        amount: Сумма платежа в рублях.
+        period_start: Первый месяц, который покрывает платёж.
+        recurrence_months: Сколько месяцев покрывает платёж (>= 1).
+
+    Returns
+        list[tuple[str, int]]: Пары (месяц 'YYYY-MM', доля в рублях)
+        в хронологическом порядке.
+
+    """
+    base, extra = divmod(amount, recurrence_months)
+    parts: list[tuple[str, int]] = []
+    for offset in range(recurrence_months):
+        month = period_start + relativedelta(months=offset)
+        share = base + 1 if offset < extra else base
+        parts.append((f"{month.year:04d}-{month.month:02d}", share))
+    return parts
 
 
 class ExpenseDAO(BaseDAO[Expense]):
@@ -48,7 +80,19 @@ class ExpenseDAO(BaseDAO[Expense]):
         session: AsyncSession,
         year: int,
     ) -> list[tuple[str, int]]:
-        """Возвращает суммарные расходы по месяцам за указанный год.
+        """Возвращает расходы по месяцам за год с учётом амортизации.
+
+        Платёж, покрывающий несколько месяцев (`recurrence_months > 1`),
+        попадает в каждый из них долей `amount / recurrence_months`, а не
+        целиком в месяц `period_start`. Поэтому годовой платёж за сервер,
+        внесённый в ноябре, даёт равные доли в ноябре-декабре этого года и
+        в январе-октябре следующего.
+
+        Раскладка считается в Python, а не в SQL: `generate_series` есть
+        только в PostgreSQL, а тесты api идут на SQLite — агрегация в запросе
+        осталась бы без единой проверки на числах. Таблица расходов
+        заполняется руками (десятки строк в год), так что выборка строк
+        вместо `GROUP BY` ничего не стоит.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
@@ -59,22 +103,24 @@ class ExpenseDAO(BaseDAO[Expense]):
             суммарный расход в рублях), отсортированных по месяцу по возрастанию.
 
         """
-        # literal_column инлайнит формат в SQL без параметризации —
-        # asyncpg иначе присваивает 'YYYY-MM' разные индексы ($1/$3),
-        # и PostgreSQL не может сопоставить GROUP BY с SELECT.
-        query = (
-            select(
-                func.to_char(cls.model.period_start, literal_column("'YYYY-MM'")).label(
-                    "month"
-                ),
-                func.sum(cls.model.amount).label("total"),
-            )
-            .where(func.extract("year", cls.model.period_start) == year)
-            .group_by(func.to_char(cls.model.period_start, literal_column("'YYYY-MM'")))
-            .order_by(func.to_char(cls.model.period_start, literal_column("'YYYY-MM'")))
-        )
+        # Платёж не может дотянуться до года, начавшись после его конца;
+        # нижней границы нет — её не выразить портируемо, а отсекать в Python
+        # на таблице ручного ввода дешевле, чем городить интервальную
+        # арифметику под два диалекта.
+        query = select(
+            cls.model.amount,
+            cls.model.period_start,
+            cls.model.recurrence_months,
+        ).where(cls.model.period_start <= date(year, 12, 31))
         result = await session.execute(query)
-        return [(row.month, int(row.total)) for row in result.all()]
+
+        prefix = f"{year:04d}-"
+        totals: dict[str, int] = defaultdict(int)
+        for amount, period_start, recurrence_months in result.all():
+            for month, share in amortize(amount, period_start, recurrence_months):
+                if month.startswith(prefix):
+                    totals[month] += share
+        return sorted(totals.items())
 
     @classmethod
     async def get_yearly_by_category(
@@ -83,6 +129,10 @@ class ExpenseDAO(BaseDAO[Expense]):
         year: int,
     ) -> list[tuple[str, int]]:
         """Возвращает суммарные расходы по категориям за год.
+
+        Амортизирует периодические платежи так же, как `get_monthly_totals`:
+        иначе круговая диаграмма категорий на дашборде не сходилась бы с
+        суммой P&L по тому же году.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
@@ -93,14 +143,18 @@ class ExpenseDAO(BaseDAO[Expense]):
             отсортированных по убыванию суммы.
 
         """
-        query = (
-            select(
-                cls.model.category,
-                func.sum(cls.model.amount).label("total"),
-            )
-            .where(func.extract("year", cls.model.period_start) == year)
-            .group_by(cls.model.category)
-            .order_by(func.sum(cls.model.amount).desc())
-        )
+        query = select(
+            cls.model.category,
+            cls.model.amount,
+            cls.model.period_start,
+            cls.model.recurrence_months,
+        ).where(cls.model.period_start <= date(year, 12, 31))
         result = await session.execute(query)
-        return [(row[0].value, int(row[1])) for row in result.all()]
+
+        prefix = f"{year:04d}-"
+        totals: dict[str, int] = defaultdict(int)
+        for category, amount, period_start, recurrence_months in result.all():
+            for month, share in amortize(amount, period_start, recurrence_months):
+                if month.startswith(prefix):
+                    totals[category.value] += share
+        return sorted(totals.items(), key=lambda item: item[1], reverse=True)

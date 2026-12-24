@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date
+from sqlalchemy import CheckConstraint, Date
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -20,9 +20,21 @@ class Expense(Base):
         period_start (date): Начало периода, к которому относится расход.
         period_end (date | None): Конец периода (None для разовых расходов).
         node_name (str | None): Имя VPN-ноды, если расход привязан к конкретной ноде.
-        is_recurring (bool): Признак периодического (регулярного) расхода.
+        recurrence_months (int): Сколько месяцев покрывает платёж, начиная с
+            `period_start`: 1 — разовый или ежемесячный, 3 — квартал, 12 — год.
+            Сумма делится на это число и амортизируется по месяцам
+            (`ExpenseDAO.get_monthly_totals`).
 
     """
+
+    __table_args__ = (
+        # Делитель амортизации: ноль уронил бы get_monthly_totals делением на
+        # ноль, а отрицательное значение молча выкинуло бы расход из P&L.
+        CheckConstraint(
+            "recurrence_months >= 1",
+            name="ck_expenses_recurrence_months_positive",
+        ),
+    )
 
     id: Mapped[int_pk]
     amount: Mapped[int] = mapped_column(nullable=False)
@@ -33,7 +45,9 @@ class Expense(Base):
     period_start: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     node_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    is_recurring: Mapped[bool] = mapped_column(default=True, server_default="true")
+    recurrence_months: Mapped[int] = mapped_column(
+        default=1, server_default="1", nullable=False
+    )
 
     def __str__(self) -> str:
         """Возвращает краткое строковое представление расхода."""

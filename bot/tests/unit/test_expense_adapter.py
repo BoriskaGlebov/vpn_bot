@@ -83,7 +83,7 @@ async def test_create_expense_success(adapter, mock_client):
         "period_start": "2026-10-01",
         "period_end": None,
         "node_name": None,
-        "is_recurring": True,
+        "recurrence_months": 1,
         "created_at": "2026-10-01T12:00:00",
         "updated_at": "2026-10-01T12:00:00",
     }

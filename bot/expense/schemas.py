@@ -30,7 +30,7 @@ class SExpenseCreate(BaseModel):
     period_start: date
     period_end: date | None = None
     node_name: str | None = Field(None, max_length=64)
-    is_recurring: bool = True
+    recurrence_months: int = Field(1, ge=1)
 
 
 class SExpenseRead(BaseModel):
@@ -43,6 +43,6 @@ class SExpenseRead(BaseModel):
     period_start: date
     period_end: date | None
     node_name: str | None
-    is_recurring: bool
+    recurrence_months: int
     created_at: datetime
     updated_at: datetime

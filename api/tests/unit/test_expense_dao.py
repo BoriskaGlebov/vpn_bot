@@ -1,11 +1,112 @@
-"""Тесты для api/expense/dao.py — 3 метода: get_by_period, get_monthly_totals, get_yearly_by_category."""
+"""Тесты для api/expense/dao.py: get_by_period, get_monthly_totals, get_yearly_by_category.
+
+Агрегации прогоняются на реальной (SQLite) сессии, а не на моках: смысл
+`get_monthly_totals` после #467 — в раскладке платежа по месяцам, и мок
+`session.execute` проверял бы только то, что DAO отдаёт обратно
+подсунутые ему строки.
+"""
 
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
-from api.expense.dao import ExpenseDAO
+from api.expense.dao import ExpenseDAO, amortize
+from api.expense.models import Expense
+from shared.enums.expense_enum import ExpenseCategory
+
+
+async def _add(session, **kwargs) -> Expense:
+    """Создаёт расход с минимумом обязательных полей."""
+    defaults = {
+        "amount": 1200,
+        "category": ExpenseCategory.SERVER,
+        "period_start": date(2026, 1, 1),
+        "recurrence_months": 1,
+    }
+    defaults.update(kwargs)
+    expense = Expense(**defaults)
+    session.add(expense)
+    await session.flush()
+    return expense
+
+
+# ---------------------------------------------------------------------------
+# инвариант recurrence_months
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_recurrence_months_defaults_to_one(session):
+    """Без явного значения платёж считается покрывающим один месяц."""
+    expense = Expense(
+        amount=100,
+        category=ExpenseCategory.SERVER,
+        period_start=date(2026, 1, 1),
+    )
+    session.add(expense)
+    await session.flush()
+
+    assert expense.recurrence_months == 1
+
+
+@pytest.mark.asyncio
+async def test_recurrence_months_zero_rejected_by_constraint(session):
+    """Ноль не доходит до базы: иначе amortize делил бы на ноль."""
+    session.add(
+        Expense(
+            amount=100,
+            category=ExpenseCategory.SERVER,
+            period_start=date(2026, 1, 1),
+            recurrence_months=0,
+        )
+    )
+
+    with pytest.raises(IntegrityError):
+        await session.flush()
+
+
+# ---------------------------------------------------------------------------
+# amortize
+# ---------------------------------------------------------------------------
+
+
+def test_amortize_single_month_keeps_amount():
+    """Разовый платёж целиком остаётся в своём месяце."""
+    assert amortize(5000, date(2026, 10, 1), 1) == [("2026-10", 5000)]
+
+
+def test_amortize_year_spreads_across_year_boundary():
+    """Годовой платёж из ноября доходит до октября следующего года."""
+    parts = amortize(1200, date(2026, 11, 1), 12)
+
+    assert len(parts) == 12
+    assert parts[0] == ("2026-11", 100)
+    assert parts[1] == ("2026-12", 100)
+    assert parts[2] == ("2027-01", 100)
+    assert parts[-1] == ("2027-10", 100)
+
+
+def test_amortize_distributes_remainder_without_losing_rubles():
+    """Остаток от деления раздаётся первым месяцам, сумма долей равна платежу."""
+    parts = amortize(1000, date(2026, 1, 1), 12)
+
+    assert sum(share for _, share in parts) == 1000
+    # 1000 // 12 == 83, остаток 4 — по рублю первым четырём месяцам.
+    assert [share for _, share in parts[:5]] == [84, 84, 84, 84, 83]
+
+
+def test_amortize_quarter_counts_calendar_months():
+    """Квартальный платёж занимает три календарных месяца подряд."""
+    parts = amortize(900, date(2026, 12, 15), 3)
+
+    assert [month for month, _ in parts] == ["2026-12", "2027-01", "2027-02"]
+
+
+# ---------------------------------------------------------------------------
+# get_by_period
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -26,37 +127,143 @@ async def test_get_by_period_returns_list(mock_session):
     mock_session.execute.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_get_monthly_totals_returns_tuples(mock_session):
-    """get_monthly_totals возвращает список кортежей (month, total)."""
-    row1 = MagicMock()
-    row1.month = "2026-10"
-    row1.total = 5000
-    result_mock = MagicMock()
-    result_mock.all.return_value = [row1]
-    mock_session.execute = AsyncMock(return_value=result_mock)
-
-    result = await ExpenseDAO.get_monthly_totals(session=mock_session, year=2026)
-
-    assert len(result) == 1
-    assert result[0] == ("2026-10", 5000)
-    mock_session.execute.assert_awaited_once()
+# ---------------------------------------------------------------------------
+# get_monthly_totals
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_get_yearly_by_category_returns_tuples(mock_session):
-    """get_yearly_by_category возвращает список кортежей (category, total)."""
-    from shared.enums.expense_enum import ExpenseCategory
+async def test_get_monthly_totals_one_off_stays_in_its_month(session):
+    """Разовый платёж попадает только в месяц period_start."""
+    await _add(session, amount=5000, period_start=date(2026, 10, 1))
 
-    row1 = MagicMock()
-    row1.__getitem__ = lambda self, idx: [ExpenseCategory.SERVER, 15000][idx]
-    result_mock = MagicMock()
-    result_mock.all.return_value = [row1]
-    mock_session.execute = AsyncMock(return_value=result_mock)
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
 
-    result = await ExpenseDAO.get_yearly_by_category(session=mock_session, year=2026)
+    assert totals == [("2026-10", 5000)]
 
-    assert len(result) == 1
-    assert result[0][0] == "server"
-    assert result[0][1] == 15000
-    mock_session.execute.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_get_monthly_totals_amortizes_yearly_payment(session):
+    """Годовой платёж из ноября даёт доли в ноябре-декабре, а не пик в ноябре.
+
+    Это и есть дефект #412: 14 772 ₽ одной записью превращали ноябрь в
+    аномалию, а остальные месяцы — в ноль.
+    """
+    await _add(
+        session,
+        amount=12000,
+        period_start=date(2026, 11, 1),
+        recurrence_months=12,
+    )
+
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
+
+    assert totals == [("2026-11", 1000), ("2026-12", 1000)]
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_totals_includes_tail_of_previous_year(session):
+    """Хвост прошлогоднего платежа виден в следующем году."""
+    await _add(
+        session,
+        amount=12000,
+        period_start=date(2026, 11, 1),
+        recurrence_months=12,
+    )
+
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2027)
+
+    assert len(totals) == 10
+    assert totals[0] == ("2027-01", 1000)
+    assert totals[-1] == ("2027-10", 1000)
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_totals_sums_overlapping_payments(session):
+    """Доли разных платежей в одном месяце складываются."""
+    await _add(session, amount=900, period_start=date(2026, 3, 1), recurrence_months=3)
+    await _add(session, amount=500, period_start=date(2026, 4, 10))
+
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
+
+    assert totals == [("2026-03", 300), ("2026-04", 800), ("2026-05", 300)]
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_totals_ignores_future_payments(session):
+    """Платёж, начинающийся после конца года, в этот год не попадает."""
+    await _add(session, amount=5000, period_start=date(2027, 1, 1))
+
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
+
+    assert totals == []
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_totals_sorted_by_month(session):
+    """Месяцы отсортированы по возрастанию независимо от порядка вставки."""
+    await _add(session, amount=100, period_start=date(2026, 12, 1))
+    await _add(session, amount=100, period_start=date(2026, 2, 1))
+    await _add(session, amount=100, period_start=date(2026, 7, 1))
+
+    totals = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
+
+    assert [month for month, _ in totals] == ["2026-02", "2026-07", "2026-12"]
+
+
+# ---------------------------------------------------------------------------
+# get_yearly_by_category
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_yearly_by_category_amortizes_and_sorts(session):
+    """Категории амортизируются так же, как месяцы, и сортируются по убыванию."""
+    await _add(
+        session,
+        amount=12000,
+        category=ExpenseCategory.SERVER,
+        period_start=date(2026, 11, 1),
+        recurrence_months=12,
+    )
+    await _add(
+        session,
+        amount=3000,
+        category=ExpenseCategory.DOMAIN,
+        period_start=date(2026, 5, 1),
+    )
+
+    by_category = await ExpenseDAO.get_yearly_by_category(session=session, year=2026)
+
+    # SERVER: только две доли по 1000 попадают в 2026 год, DOMAIN — все 3000.
+    assert by_category == [("domain", 3000), ("server", 2000)]
+
+
+@pytest.mark.asyncio
+async def test_get_yearly_by_category_matches_monthly_totals(session):
+    """Сумма по категориям сходится с суммой по месяцам за тот же год.
+
+    Круговая диаграмма и P&L на дашборде считаются разными методами — они
+    обязаны давать одно число, иначе дашборд снова противоречит сам себе.
+    """
+    await _add(
+        session, amount=1000, period_start=date(2026, 1, 1), recurrence_months=12
+    )
+    await _add(
+        session,
+        amount=4500,
+        category=ExpenseCategory.AI_LLM,
+        period_start=date(2026, 6, 1),
+        recurrence_months=6,
+    )
+    await _add(
+        session,
+        amount=777,
+        category=ExpenseCategory.OTHER,
+        period_start=date(2026, 9, 3),
+    )
+
+    monthly = await ExpenseDAO.get_monthly_totals(session=session, year=2026)
+    by_category = await ExpenseDAO.get_yearly_by_category(session=session, year=2026)
+
+    assert sum(total for _, total in monthly) == sum(total for _, total in by_category)

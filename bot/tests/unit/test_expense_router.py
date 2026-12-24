@@ -86,7 +86,7 @@ def _make_expense_read(**kwargs) -> SExpenseRead:
         period_start=date(2026, 10, 1),
         period_end=date(2026, 10, 31),
         node_name=None,
-        is_recurring=True,
+        recurrence_months=1,
         created_at=datetime(2026, 10, 1),
         updated_at=datetime(2026, 10, 1),
     )

@@ -2,7 +2,7 @@ from typing import Any
 
 from markupsafe import Markup
 from sqladmin import ModelView
-from sqladmin.filters import BooleanFilter, StaticValuesFilter
+from sqladmin.filters import StaticValuesFilter
 from starlette.requests import Request
 
 from api.admin.badges import (
@@ -12,6 +12,7 @@ from api.admin.badges import (
     fmt_dt,
 )
 from api.core.config import settings_api
+from api.expense.filters import RECURRENCE_LABELS, RecurrenceMonthsFilter
 from api.expense.models import Expense
 from shared.enums.expense_enum import ExpenseCategory
 
@@ -31,10 +32,10 @@ def fmt_amount(m: Expense, _: str) -> str:
 
 
 def fmt_recurring(m: Expense, _: str) -> Markup:
-    """Форматер периодичности бейджем."""
-    if m.is_recurring:
-        return badge("ежемесячный", "teal")
-    return badge("разовый", "secondary")
+    """Форматер периода, который покрывает платёж, бейджем."""
+    months = m.recurrence_months
+    label = RECURRENCE_LABELS.get(months, f"{months} мес.")
+    return badge(label, "secondary" if months == 1 else "teal")
 
 
 def fmt_node(m: Expense, _: str) -> str:
@@ -56,7 +57,7 @@ class ExpenseAdmin(ModelView, model=Expense):
         "description",
         "period_start",
         "node_name",
-        "is_recurring",
+        "recurrence_months",
         "created_at",
     ]
 
@@ -65,7 +66,7 @@ class ExpenseAdmin(ModelView, model=Expense):
         "amount",
         "period_start",
         "category",
-        "is_recurring",
+        "recurrence_months",
         "created_at",
     ]
 
@@ -82,7 +83,7 @@ class ExpenseAdmin(ModelView, model=Expense):
             ],
             title="Категория",
         ),
-        BooleanFilter(Expense.is_recurring, title="Ежемесячный"),
+        RecurrenceMonthsFilter(),
     ]
 
     column_default_sort = ("period_start", True)
@@ -94,7 +95,7 @@ class ExpenseAdmin(ModelView, model=Expense):
         "period_start",
         "period_end",
         "node_name",
-        "is_recurring",
+        "recurrence_months",
     ]
 
     column_labels = {
@@ -105,7 +106,7 @@ class ExpenseAdmin(ModelView, model=Expense):
         "period_start": "Начало периода",
         "period_end": "Конец периода",
         "node_name": "Нода",
-        "is_recurring": "Периодичность",
+        "recurrence_months": "Период платежа",
         "created_at": "Создано",
         "updated_at": "Обновлено",
     }
@@ -113,7 +114,7 @@ class ExpenseAdmin(ModelView, model=Expense):
     column_formatters = {
         "category": fmt_category,  # type: ignore[misc, dict-item]
         "amount": fmt_amount,  # type: ignore[misc, dict-item]
-        "is_recurring": fmt_recurring,  # type: ignore[misc, dict-item]
+        "recurrence_months": fmt_recurring,  # type: ignore[misc, dict-item]
         "node_name": fmt_node,  # type: ignore[misc, dict-item]
         "created_at": lambda m, a: fmt_dt(m.created_at),  # type: ignore[misc, dict-item, attr-defined]
         "updated_at": lambda m, a: fmt_dt(m.updated_at),  # type: ignore[misc, dict-item, attr-defined]
