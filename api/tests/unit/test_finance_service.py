@@ -335,6 +335,118 @@ async def test_get_run_rate_without_any_data(service, mock_session):
 
 
 # ---------------------------------------------------------------------------
+# get_unit_economics
+# ---------------------------------------------------------------------------
+
+
+def _patch_unit_daos(
+    *,
+    year_income=73594,
+    sold_months=712,
+    active_subs=63,
+    run_rate_month="2026-11",
+    run_rate_amount=8104,
+):
+    """Патчит DAO для get_unit_economics боевыми цифрами с прода 2026-12."""
+    pay = patch("api.finance.services.PaymentTransactionDAO")
+    exp = patch("api.finance.services.ExpenseDAO")
+    sub = patch("api.finance.services.SubscriptionDAO")
+    pay_dao, exp_dao, sub_dao = pay.start(), exp.start(), sub.start()
+    pay_dao.get_year_income = AsyncMock(return_value=year_income)
+    pay_dao.get_sold_subscription_months = AsyncMock(return_value=sold_months)
+    sub_dao.count_active = AsyncMock(return_value=active_subs)
+    exp_dao.get_monthly_category_totals = AsyncMock(
+        return_value=(
+            {run_rate_month: {"server": run_rate_amount}} if run_rate_month else {}
+        )
+    )
+    return [pay, exp, sub]
+
+
+@pytest.mark.asyncio
+async def test_unit_economics_exposes_structural_loss(service, mock_session):
+    """Выручка 103 ₽ против себестоимости 129 ₽ — убыток ~25 ₽ на абонента.
+
+    Ровно эти числа пришлось считать SQL-запросами руками, потому что на
+    дашборде их не было вообще (#467, дефект 5). В самой задаче убыток указан
+    как 26 ₽ — он посчитан от уже округлённых 103 и 129; от точных 103.36 и
+    128.63 выходит 25.27, и верна именно вторая цифра.
+    """
+    patches = _patch_unit_daos()
+    try:
+        result = await service.get_unit_economics(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert result.revenue_per_sub_month == round(73594 / 712, 2)
+    assert result.cost_per_sub == round(8104 / 63, 2)
+    assert result.margin_per_sub < 0
+    assert result.margin_per_sub == round(73594 / 712 - 8104 / 63, 2)
+    assert result.monthly_run_rate == 8104
+    assert result.active_subscriptions == 63
+    assert result.sold_subscription_months == 712
+
+
+@pytest.mark.asyncio
+async def test_unit_economics_breakeven_in_subscribers(service, mock_session):
+    """Безубыточность в абонентах = run-rate / выручку на абонент-месяц."""
+    patches = _patch_unit_daos()
+    try:
+        result = await service.get_unit_economics(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
+
+    expected = math.ceil(8104 / round(73594 / 712, 2))
+    assert result.breakeven_subscriptions == expected
+    # При убыточном юните порог выше текущего числа абонентов.
+    assert result.breakeven_subscriptions > result.active_subscriptions
+
+
+@pytest.mark.asyncio
+async def test_unit_economics_positive_margin(service, mock_session):
+    """При выручке выше себестоимости маржа положительна, порог ниже факта."""
+    patches = _patch_unit_daos(year_income=200000, sold_months=712, active_subs=63)
+    try:
+        result = await service.get_unit_economics(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert result.margin_per_sub > 0
+    assert result.breakeven_subscriptions < result.active_subscriptions
+
+
+@pytest.mark.asyncio
+async def test_unit_economics_without_subscribers(service, mock_session):
+    """Ноль активных подписок не роняет деление."""
+    patches = _patch_unit_daos(active_subs=0)
+    try:
+        result = await service.get_unit_economics(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert result.cost_per_sub == 0.0
+    assert result.active_subscriptions == 0
+
+
+@pytest.mark.asyncio
+async def test_unit_economics_without_sales(service, mock_session):
+    """Без проданных абонент-месяцев выручка и порог нулевые, без деления."""
+    patches = _patch_unit_daos(year_income=0, sold_months=0)
+    try:
+        result = await service.get_unit_economics(session=mock_session, year=2026)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert result.revenue_per_sub_month == 0.0
+    assert result.breakeven_subscriptions == 0
+
+
+# ---------------------------------------------------------------------------
 # get_breakeven
 # ---------------------------------------------------------------------------
 
@@ -349,6 +461,7 @@ async def test_get_breakeven_uses_run_rate_not_yearly_average(service, mock_sess
     with (
         patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
         patch("api.finance.services.ExpenseDAO") as exp_dao,
+        patch("api.finance.services.SubscriptionDAO") as sub_dao,
         patch("api.finance.services.datetime") as mock_dt,
     ):
         mock_dt.now.return_value = MagicMock(year=2026, month=10)
@@ -359,6 +472,8 @@ async def test_get_breakeven_uses_run_rate_not_yearly_average(service, mock_sess
         pay_dao.get_year_income = AsyncMock(return_value=100000)
         pay_dao.count_paid_transactions = AsyncMock(return_value=200)
         pay_dao.count_monthly_payments = AsyncMock(return_value=15)
+        pay_dao.get_sold_subscription_months = AsyncMock(return_value=712)
+        sub_dao.count_active = AsyncMock(return_value=63)
 
         result = await service.get_breakeven(session=mock_session)
 
@@ -377,6 +492,7 @@ async def test_get_breakeven_zero_avg_check(service, mock_session):
     with (
         patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
         patch("api.finance.services.ExpenseDAO") as exp_dao,
+        patch("api.finance.services.SubscriptionDAO") as sub_dao,
         patch("api.finance.services.datetime") as mock_dt,
     ):
         mock_dt.now.return_value = MagicMock(year=2026, month=10)
@@ -385,10 +501,13 @@ async def test_get_breakeven_zero_avg_check(service, mock_session):
         pay_dao.get_year_income = AsyncMock(return_value=0)
         pay_dao.count_paid_transactions = AsyncMock(return_value=0)
         pay_dao.count_monthly_payments = AsyncMock(return_value=0)
+        pay_dao.get_sold_subscription_months = AsyncMock(return_value=0)
+        sub_dao.count_active = AsyncMock(return_value=0)
 
         result = await service.get_breakeven(session=mock_session)
 
     assert result.payments_needed == 0
+    assert result.breakeven_subscriptions == 0
 
 
 # ---------------------------------------------------------------------------

@@ -162,6 +162,75 @@
     </div>
 </div>
 
+{# ── Ряд 1в: юнит-экономика ───────────────────────────────────────────────
+   Две цифры, сравнение которых и есть ответ «сходится ли бизнес». До #467 их
+   на дашборде не было вовсе, и убыток приходилось искать SQL-запросом. #}
+
+<div class="col-12">
+    <div class="card {{ 'border-danger' if unit.margin_per_sub < 0 else '' }}">
+        <div class="card-header">
+            <h3 class="card-title">Юнит-экономика — экономика одного абонента</h3>
+        </div>
+        <div class="card-body">
+            <div class="row">
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Выручка на абонент-месяц</div>
+                    <div class="h2 mb-0">
+                        {{ "%.0f"|format(unit.revenue_per_sub_month) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {{ unit.sold_subscription_months }} проданных абонент-месяцев
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Себестоимость абонента</div>
+                    <div class="h2 mb-0">
+                        {{ "%.0f"|format(unit.cost_per_sub) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {{ "{:,}".format(unit.monthly_run_rate).replace(",", " ") }} ₽
+                        на {{ unit.active_subscriptions }} абонентов
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Маржа на абонента</div>
+                    <div class="h2 mb-0 {{ 'text-danger' if unit.margin_per_sub < 0 else 'text-success' }}">
+                        {{ "%+.0f"|format(unit.margin_per_sub) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {% if unit.margin_per_sub < 0 %}
+                            Убыток с каждого абонента
+                        {% else %}
+                            Прибыль с каждого абонента
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Безубыточность в абонентах</div>
+                    <div class="h2 mb-0">
+                        {% if unit.breakeven_subscriptions %}
+                            {{ unit.breakeven_subscriptions }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </div>
+                    <div class="text-muted small">
+                        сейчас {{ unit.active_subscriptions }}
+                    </div>
+                </div>
+            </div>
+            {% if unit.margin_per_sub < 0 %}
+            <div class="alert alert-danger mt-3 mb-0" role="alert">
+                Структурный убыток: абонент приносит
+                {{ "%.0f"|format(unit.revenue_per_sub_month) }} ₽ в месяц и обходится в
+                {{ "%.0f"|format(unit.cost_per_sub) }} ₽. Рост числа абонентов на
+                текущем прайсе убыток увеличивает, а не сокращает.
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
 {# ── Ряд 2: P&L chart + Pie chart ────────────────────────────────────── #}
 
 <div class="col-lg-8">
@@ -220,6 +289,15 @@
             <div class="mb-3">
                 <div class="subheader">Нужно платежей</div>
                 <div class="h3">{{ breakeven.payments_needed }}</div>
+            </div>
+            <div class="mb-3">
+                <div class="subheader">Нужно абонентов</div>
+                <div class="h3">
+                    {{ breakeven.breakeven_subscriptions or "—" }}
+                    <span class="text-muted fs-4">
+                        / сейчас {{ breakeven.current_subscriptions }}
+                    </span>
+                </div>
             </div>
             <div class="mb-3">
                 <div class="subheader">Сейчас за месяц</div>

@@ -90,6 +90,40 @@ class SRunRate(BaseModel):
     by_category: dict[str, int]
 
 
+class SUnitEconomics(BaseModel):
+    """Экономика одного абонента — метрика, по которой назначается цена.
+
+    Сводит в одном месте два числа, сравнение которых и есть ответ на вопрос
+    «сходится ли бизнес»: сколько абонент приносит в месяц и во сколько он в
+    месяц обходится. До #467 на дашборде не было ни того, ни другого, и чтобы
+    увидеть убыток в 26 ₽ на абонента, приходилось писать SQL руками.
+
+    Attributes
+        revenue_per_sub_month: Выручка на абонент-месяц — касса за год,
+            делённая на проданные абонент-месяцы. Фактически полученное, а не
+            обещанное: годовой платёж даёт 12 абонент-месяцев, а не один.
+        cost_per_sub: Себестоимость абонента в месяц — run-rate расходов,
+            делённый на число действующих подписок.
+        margin_per_sub: `revenue_per_sub_month - cost_per_sub`. Отрицательное
+            значение — структурный убыток на каждом абоненте.
+        active_subscriptions: Действующие подписки — знаменатель себестоимости.
+        sold_subscription_months: Проданные абонент-месяцы за год —
+            знаменатель выручки.
+        monthly_run_rate: Расходы в месяц, от которых считалась себестоимость.
+        breakeven_subscriptions: Сколько нужно абонентов при текущей выручке
+            на абонента, чтобы покрыть run-rate.
+
+    """
+
+    revenue_per_sub_month: float
+    cost_per_sub: float
+    margin_per_sub: float
+    active_subscriptions: int
+    sold_subscription_months: int
+    monthly_run_rate: int
+    breakeven_subscriptions: int
+
+
 class SBreakevenInfo(BaseModel):
     """Точка безубыточности.
 
@@ -103,7 +137,12 @@ class SBreakevenInfo(BaseModel):
         run_rate: Подробности расчёта run-rate, включая опорный месяц.
         avg_check: Средний чек PAID-платежей (текущий год).
         payments_needed: ceil(monthly_expenses / avg_check) — сколько нужно платежей в месяц.
+        breakeven_subscriptions: Сколько нужно абонентов, чтобы покрыть
+            расходы. Платежи и абоненты — разные единицы: один платёж за год
+            кормит сервис двенадцать месяцев, поэтому «21 платёж» и «79
+            абонентов» отвечают на разные вопросы.
         current_monthly_payments: Фактическое кол-во платежей за текущий месяц.
+        current_subscriptions: Фактическое кол-во действующих подписок.
         gap: payments_needed - current_monthly_payments (отрицательное = запас).
 
     """
@@ -113,7 +152,9 @@ class SBreakevenInfo(BaseModel):
     run_rate: SRunRate
     avg_check: float
     payments_needed: int
+    breakeven_subscriptions: int
     current_monthly_payments: int
+    current_subscriptions: int
     gap: int
 
 

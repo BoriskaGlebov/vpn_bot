@@ -1,4 +1,4 @@
-"""Тесты для api/finance/router.py — 5 GET-эндпоинтов."""
+"""Тесты для api/finance/router.py — 6 GET-эндпоинтов."""
 
 from unittest.mock import AsyncMock
 
@@ -12,6 +12,7 @@ from api.finance.schemas import (
     SMonthlyPnL,
     SMonthlyTrend,
     SRunRate,
+    SUnitEconomics,
     SYearlySummary,
 )
 from api.tests.conftest import fake_admin
@@ -108,7 +109,9 @@ def test_get_breakeven_200(client, mock_finance_service):
         ),
         avg_check=500.0,
         payments_needed=20,
+        breakeven_subscriptions=79,
         current_monthly_payments=15,
+        current_subscriptions=63,
         gap=5,
     )
 
@@ -116,6 +119,32 @@ def test_get_breakeven_200(client, mock_finance_service):
 
     assert resp.status_code == 200
     assert resp.json()["payments_needed"] == 20
+
+
+# ---------------------------------------------------------------------------
+# GET /finance/unit-economics
+# ---------------------------------------------------------------------------
+
+
+def test_get_unit_economics_200(client, mock_finance_service):
+    """GET /finance/unit-economics → 200 с отрицательной маржой."""
+    mock_finance_service.get_unit_economics.return_value = SUnitEconomics(
+        revenue_per_sub_month=103.36,
+        cost_per_sub=128.63,
+        margin_per_sub=-25.27,
+        active_subscriptions=63,
+        sold_subscription_months=712,
+        monthly_run_rate=8104,
+        breakeven_subscriptions=79,
+    )
+
+    resp = client.get("/finance/unit-economics", params={"year": 2026})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["margin_per_sub"] == -25.27
+    assert body["breakeven_subscriptions"] == 79
+    mock_finance_service.get_unit_economics.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

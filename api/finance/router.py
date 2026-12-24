@@ -12,6 +12,7 @@ from api.finance.schemas import (
     SMonthlyPnL,
     SMonthlyTrend,
     SRunRate,
+    SUnitEconomics,
     SYearlySummary,
 )
 from api.finance.services import FinanceService
@@ -105,6 +106,38 @@ async def get_breakeven(
 
     """
     return await service.get_breakeven(session=session)
+
+
+@router.get(
+    "/unit-economics",
+    response_model=SUnitEconomics,
+    status_code=status.HTTP_200_OK,
+    summary="Экономика одного абонента",
+    description=(
+        "Выручка на абонент-месяц против себестоимости абонента, маржа на "
+        "абонента и безубыточность в абонентах. Отрицательная маржа означает "
+        "структурный убыток на каждом подписчике."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_unit_economics(
+    year: int = Query(default_factory=lambda: date.today().year, ge=2000, le=2100),
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> SUnitEconomics:
+    """Возвращает экономику одного абонента.
+
+    Args:
+        year: Год для выручки (по умолчанию текущий).
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        SUnitEconomics: Выручка, себестоимость и маржа на абонента.
+
+    """
+    return await service.get_unit_economics(session=session, year=year)
 
 
 @router.get(

@@ -11,6 +11,7 @@ from api.finance.schemas import (
     SMonthlyPnL,
     SMonthlyTrend,
     SRunRate,
+    SUnitEconomics,
     SYearlySummary,
 )
 from api.payment.dao import PaymentTransactionDAO
@@ -251,6 +252,83 @@ class FinanceService:
         )
         return run_rate
 
+    async def get_unit_economics(
+        self,
+        session: AsyncSession,
+        year: int | None = None,
+    ) -> SUnitEconomics:
+        """Считает экономику одного абонента: выручку, себестоимость, маржу.
+
+        Сводит два числа, которых на дашборде не было вообще, хотя именно по
+        ним назначается цена: 103 ₽ выручки на абонент-месяц против 129 ₽
+        себестоимости — структурный убыток 26 ₽ с каждого абонента (#467).
+
+        Два знаменателя намеренно разные. Выручка делится на **проданные
+        абонент-месяцы** за год: годовой платёж кормит сервис двенадцать
+        месяцев, и делить его на одну продажу значило бы завысить выручку на
+        абонента в двенадцать раз. Себестоимость делится на **действующие
+        подписки сейчас**: расход этого месяца несут те, кто подписан в этом
+        месяце, а не те, кто покупал год назад.
+
+        Окна тоже разные — выручка за календарный год, расход по текущему
+        run-rate. Это сознательно: вопрос «сходится ли юнит сейчас» требует
+        текущего расхода, а выручку на абонент-месяц надёжнее брать на
+        длинном окне, иначе один крупный платёж её перекашивает.
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            year: Год для выручки (по умолчанию текущий).
+
+        Returns
+            SUnitEconomics: Выручка, себестоимость и маржа на абонента.
+
+        """
+        tz = settings_api.core.tzinfo
+        target_year = year or datetime.now(tz=tz).year
+
+        total_revenue = await PaymentTransactionDAO.get_year_income(
+            session=session,
+            year=target_year,
+        )
+        sold_months = await PaymentTransactionDAO.get_sold_subscription_months(
+            session=session,
+            year=target_year,
+        )
+        active_subscriptions = await SubscriptionDAO.count_active(session=session)
+        run_rate = await self.get_run_rate(session=session)
+
+        revenue_per_sub_month = (
+            round(total_revenue / sold_months, 2) if sold_months else 0.0
+        )
+        cost_per_sub = (
+            round(run_rate.monthly_expenses / active_subscriptions, 2)
+            if active_subscriptions
+            else 0.0
+        )
+        breakeven_subscriptions = (
+            math.ceil(run_rate.monthly_expenses / revenue_per_sub_month)
+            if revenue_per_sub_month
+            else 0
+        )
+
+        economics = SUnitEconomics(
+            revenue_per_sub_month=revenue_per_sub_month,
+            cost_per_sub=cost_per_sub,
+            margin_per_sub=round(revenue_per_sub_month - cost_per_sub, 2),
+            active_subscriptions=active_subscriptions,
+            sold_subscription_months=sold_months,
+            monthly_run_rate=run_rate.monthly_expenses,
+            breakeven_subscriptions=breakeven_subscriptions,
+        )
+        logger.info(
+            "[FINANCE] Юнит-экономика: {} ₽ выручки против {} ₽ себестоимости, "
+            "маржа {} ₽ на абонента",
+            economics.revenue_per_sub_month,
+            economics.cost_per_sub,
+            economics.margin_per_sub,
+        )
+        return economics
+
     async def get_breakeven(self, session: AsyncSession) -> SBreakevenInfo:
         """Точка безубыточности: сколько платежей нужно в месяц.
 
@@ -308,13 +386,20 @@ class FinanceService:
             month=month,
         )
 
+        # Безубыточность в абонентах считает get_unit_economics — она уже
+        # знает и выручку на абонент-месяц, и run-rate; дублировать деление
+        # здесь значило бы завести второй источник той же цифры.
+        economics = await self.get_unit_economics(session=session, year=year)
+
         info = SBreakevenInfo(
             monthly_expenses=monthly_expenses,
             monthly_avg_historical=monthly_avg_historical,
             run_rate=run_rate,
             avg_check=avg_check,
             payments_needed=payments_needed,
+            breakeven_subscriptions=economics.breakeven_subscriptions,
             current_monthly_payments=current_payments,
+            current_subscriptions=economics.active_subscriptions,
             gap=payments_needed - current_payments,
         )
         logger.info(
