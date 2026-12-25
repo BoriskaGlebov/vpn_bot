@@ -15,7 +15,13 @@ class SYearlySummary(BaseModel):
     total_expenses: int
     total_profit: int
     avg_check: float
+    mrr: int
+    # arpu — рубли с абонента в месяц; годовой ARPPU лежит отдельно (#470).
     arpu: float
+    arppu_yearly: float
+    active_subscriptions: int
+    active_by_type: dict[str, int]
+    sold_subscription_months: int
     paying_users: int
     total_users: int
     conversion_pct: float
@@ -30,7 +36,7 @@ class SExpenseCreate(BaseModel):
     period_start: date
     period_end: date | None = None
     node_name: str | None = Field(None, max_length=64)
-    is_recurring: bool = True
+    recurrence_months: int = Field(1, ge=1)
 
 
 class SExpenseRead(BaseModel):
@@ -43,6 +49,6 @@ class SExpenseRead(BaseModel):
     period_start: date
     period_end: date | None
     node_name: str | None
-    is_recurring: bool
+    recurrence_months: int
     created_at: datetime
     updated_at: datetime

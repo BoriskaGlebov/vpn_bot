@@ -12,7 +12,7 @@ from shared.config.app_config import (
 )
 from shared.config.db_config import PostgresSettings
 from shared.config.logger_config import LoggerConfig
-from shared.vpn.locations import NodeDisplay, extract_node_display
+from shared.vpn.locations import REMNAWAVE_NODE, NodeDisplay, extract_node_display
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -102,9 +102,10 @@ class SettingsAPI(SettingsCommon):
             Имена всех VPN-нод из секции `[vpn.nodes]` конфига. Заполняется
             автоматически через `model_validator` из raw toml-словаря до того,
             как `extra="ignore"` отбрасывает ключ `vpn`. Используется для
-            валидации `node_name` в `ExpenseService`. Пустое значение означает,
-            что секция `[vpn.nodes]` не задана (тесты, локальный минимальный
-            конфиг) — в таком случае валидация пропускается.
+            валидации `node_name` в `ExpenseService` (через
+            `expense_node_names`). Пустое значение означает, что секция
+            `[vpn.nodes]` не задана (тесты, локальный минимальный конфиг) — в
+            таком случае валидация пропускается.
 
         vpn_node_display (dict[str, NodeDisplay]):
             Отображение нод (флаг, страна, префикс) из секций `[vpn.nodes]` и
@@ -112,6 +113,14 @@ class SettingsAPI(SettingsCommon):
             `model_validator`, что и `vpn_node_names`. Используется для
             колонки «Страна» в админке (`api/vpn/locations.py`) — раньше флаг
             и страна были продублированы картами в коде (#441).
+
+        cascade_entry_node (str | None):
+            Имя входной ноды каскада из `[awgr] entry_node` того же конфига.
+            Конфиги режима «RU авто» хранятся с `node_name = RU_AUTO_NODE`, но
+            физически живут на этой ноде, поэтому в разрезе расходов по нодам
+            (#472) они засчитываются ей. Без этого вход каскада показывал бы
+            ноль абонентов при полной стоимости и попадал в список
+            простаивающих серверов. `None` — каскад в конфиге не описан.
 
     """
 
@@ -126,6 +135,26 @@ class SettingsAPI(SettingsCommon):
     admin_panel_password_hash: SecretStr = SecretStr("")
     vpn_node_names: frozenset[str] = frozenset()
     vpn_node_display: dict[str, NodeDisplay] = {}
+    cascade_entry_node: str | None = None
+
+    @property
+    def expense_node_names(self) -> frozenset[str]:
+        """Имена, которыми можно разметить `Expense.node_name`.
+
+        Это ноды из `[vpn.nodes]` плюс `REMNAWAVE_NODE`: панель в секции нод
+        не описана (одна панель на все локации), но платежи за её серверы
+        нужно относить именно к ней, иначе они сваливаются в строку «без
+        привязки к ноде» вместе с доменом, и цена за абонента в разрезе
+        считается из несвязанных чисел (#472).
+
+        Returns
+            frozenset[str]: Допустимые имена либо пустое множество, если
+            `[vpn.nodes]` не задана — тогда валидация пропускается целиком.
+
+        """
+        if not self.vpn_node_names:
+            return frozenset()
+        return self.vpn_node_names | {REMNAWAVE_NODE}
 
     @model_validator(mode="before")
     @classmethod
@@ -138,6 +167,9 @@ class SettingsAPI(SettingsCommon):
             display = extract_node_display(values)
             if display:
                 values.setdefault("vpn_node_display", display)
+            entry_node = values.get("awgr", {}).get("entry_node")
+            if entry_node:
+                values.setdefault("cascade_entry_node", entry_node)
         return values
 
 

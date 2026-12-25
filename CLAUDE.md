@@ -67,6 +67,10 @@ poetry run python scripts/check_env_template.py   # .env.example vs. the vars CI
 
 `ruff.toml` and `pyproject.toml`'s `[tool.mypy]` both exclude `*/migrations/*`, `bot/tests/`, and `api/tests/` from checks — don't expect those directories to be clean under mypy. pydocstyle's codes and excluded directories live in `[tool.pydocstyle]` in `pyproject.toml` — a single source for both pre-commit and CI. The pre-commit hook deliberately runs `pydocstyle .` with `pass_filenames: false`: `match_dir` only filters directory traversal and is ignored for explicitly passed filenames, so passing a file list would drag the migrations back in.
 
+The same trap applies to **ruff**: an explicitly passed path bypasses `exclude`. `ruff check .` is clean, while `ruff check api/tests/unit/test_expense_dao.py` reports dozens of `ANN001`/`ANN201` for a file the config excludes. Always run the commands above verbatim, on `.` — checking a single file you just edited invents errors from rules that don't apply to it, and "fixing" them makes the tests worse.
+
+Note that pre-commit runs mypy against the *staged* tree, so every commit has to type-check on its own. A change that renames a model field cannot be split into "model" and "callers" commits; it lands as one.
+
 `.env*` files are gitignored, so `.env.example` drifts silently. `scripts/check_env_template.py` compares it against the variables visible in the repo: what the deploy jobs write into `.env`/`.env.dev` and what the test jobs pass as step `env:`. A variable that belongs in the template but is deliberately set nowhere goes into the script's `TEMPLATE_ONLY` dict with a reason. `make env-check` runs it with `--local`, which additionally folds in the local `.env*` files.
 
 ### Database migrations
@@ -162,6 +166,75 @@ can read the user `AuthMiddleware` resolved, and `RequestLoggingMiddleware`'s ow
 logs get the `{extra[user]}` context `LogContextMiddleware` just set.
 The bot side registers its middlewares (`ErrorHandlerMiddleware`, `UserActionLoggingMiddleware`,
 `UserContextMiddleware`) inside the `lifespan` function in `bot/main.py`, not at app-creation time.
+
+### Finance analytics
+
+`api/finance/` feeds the admin «Финансы» dashboard, which is what pricing and
+server-fleet decisions are made from. Every metric there has a near-twin it must not
+be confused with, and in #467 three of them were confused at once — the dashboard
+understated monthly expenses by half and was believed for months. The distinctions
+are load-bearing, not cosmetic:
+
+- **run-rate ≠ average over the year.** `get_breakeven` uses `get_run_rate`, the
+  amortised total of the most recent month that has `SERVER` expenses. Expenses are
+  entered by hand, one row per payment, so dividing the yearly sum by months elapsed
+  averages over a period when the fleet was half the size. The old average is still
+  returned as `monthly_avg_historical` and shown labelled «справочно» — deleting it
+  silently would remove the only way to reconcile old numbers with new.
+- **MRR ≠ cash.** Cash books a 12-month payment entirely into one month; MRR
+  normalises each active subscriber's latest payment to a month. Both are kept — they
+  answer different questions.
+- **ARPU ≠ ARPPU.** `arpu` is `MRR / active subscriptions` (₽ per subscriber per
+  month); the yearly `revenue / paying users` lives on as `arppu_yearly`.
+- **A month with no expense rows is flagged, not zeroed.** Completeness is judged by
+  the presence of `SERVER` rows (`COMPLETENESS_CATEGORY`) — domain or ads may
+  legitimately be absent in a given month, servers never are.
+  `SMonthlyPnL.expenses_entered` carries the flag; the P&L chart stays factual rather
+  than back-filling run-rate into it.
+- **Completeness is counted from entered rows, never from amortised shares.** It comes
+  from `ExpenseDAO.get_entered_category_months` (rows whose `period_start` falls in that
+  month), deliberately *not* from `get_monthly_category_totals`. Deriving it from the
+  amortised totals is the trap: one annual payment spreads a share into twelve months
+  ahead, every one of them then looks "entered", and `get_run_rate` silently drops to
+  that single share with no banner shown — the #467 understatement, reintroduced. The
+  month's *value* still comes from the amortised totals: earlier quarterly and annual
+  payments really do pay for it.
+- **P&L is clipped at the current month.** Amortisation spreads shares into months that
+  haven't happened yet; left in, they draw as months with expenses, zero revenue and
+  -100% margin. The yearly expense card is *not* clipped (it answers "what does the year
+  cost"), so the chart columns deliberately sum to less than the card.
+- **Unit economics deliberately mixes windows.** Revenue per subscriber-month is
+  yearly cash over sold subscriber-months; cost per subscriber is the current
+  run-rate over subscriptions active *now*. Both denominators go through
+  `SubscriptionDAO.active_condition` so revenue and cost never describe different
+  sets of people.
+
+Expense aggregation is amortised (`amortize` in `api/expense/dao.py`): `recurrence_months` says how
+many months a payment covers, and the amount is spread across them from `period_start`,
+with the division remainder handed to the earliest months so the parts sum to the
+payment exactly. It is computed in Python rather than with `generate_series` because
+api tests run on SQLite — Postgres-only SQL there would be entirely untested. The
+expense table is hand-filled (tens of rows a year), so selecting rows instead of
+`GROUP BY` costs nothing.
+
+Node breakdown gotchas — both are about configs whose `node_name` doesn't name the
+server they actually load:
+
+- «RU авто» configs are stored with `node_name = RU_AUTO_NODE` but physically live on
+  the cascade entry node, so `get_node_costs` attributes them to
+  `settings_api.cascade_entry_node` (extracted from `[awgr] entry_node` by the same
+  `model_validator` that pulls `vpn_node_names`). Without it the cascade entry shows
+  full cost against zero subscribers and tops the idle-server list.
+- Remnawave subscriptions are stored with `node_name = None` (one panel, all
+  locations), so `VPNConfigDAO.count_active_by_node` buckets them under
+  `REMNAWAVE_NODE` by `backend` instead of leaving them in `None`. Otherwise panel
+  subscribers landed in the «без привязки к ноде» row next to domain and ads, and its
+  ₽-per-subscriber was computed from unrelated numbers. The same name is accepted for
+  `Expense.node_name` (`SettingsAPI.expense_node_names` = `[vpn.nodes]` +
+  `REMNAWAVE_NODE`) so panel server payments have somewhere to go.
+
+README has the user-facing version of all this under «Финансовый дашборд» — keep the
+two in sync when metrics change.
 
 ### Payments
 

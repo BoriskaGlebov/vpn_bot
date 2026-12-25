@@ -2,6 +2,35 @@
 
 {% block content %}
 
+{# ── Плашка неполных данных ───────────────────────────────────────────────
+   Расходы вносятся вручную, поэтому пустой текущий месяц — это «ещё не
+   внесли», а не «не платили». Без этой плашки месяц выглядел прибыльным. #}
+
+{% if not run_rate.reference_month %}
+<div class="col-12">
+    <div class="alert alert-danger" role="alert">
+        <h4 class="alert-title">Расходы не внесены ни за один месяц</h4>
+        <div class="text-muted">
+            Пока нет ни одной записи категории «Сервер», прибыль и
+            безубыточность на этой странице считать нельзя.
+        </div>
+    </div>
+</div>
+{% elif not run_rate.is_current_month %}
+<div class="col-12">
+    <div class="alert alert-warning" role="alert">
+        <h4 class="alert-title">
+            Расходы за {{ current_month }} не внесены
+        </h4>
+        <div class="text-muted">
+            «Расходы в месяц» и безубыточность посчитаны по последнему
+            заполненному месяцу — {{ run_rate.reference_month }}. Прибыль за
+            текущий месяц в графике P&amp;L завышена, пока расходы не внесены.
+        </div>
+    </div>
+</div>
+{% endif %}
+
 {# ── Ряд 1: карточки-итоги ─────────────────────────────────────────────── #}
 
 <div class="col-sm-6 col-lg-3">
@@ -22,7 +51,11 @@
             <div class="subheader">Расходы за {{ year }}</div>
             <div class="h1 mb-0">{{ "{:,}".format(summary.total_expenses).replace(",", " ") }} ₽</div>
             <div class="text-muted">
-                Текущий месяц: {{ "{:,}".format(current_month_exp).replace(",", " ") }} ₽
+                {% if current_month_expenses_entered %}
+                    Текущий месяц: {{ "{:,}".format(current_month_exp).replace(",", " ") }} ₽
+                {% else %}
+                    <span class="text-warning">Текущий месяц не внесён</span>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -45,14 +78,86 @@
 <div class="col-sm-6 col-lg-3">
     <div class="card">
         <div class="card-body">
-            <div class="subheader">ARPU / Средний чек</div>
+            <div class="subheader">ARPU, ₽/мес</div>
             <div class="h1 mb-0">{{ "%.0f"|format(summary.arpu) }} ₽</div>
-            <div class="text-muted">Средний чек: {{ "%.0f"|format(summary.avg_check) }} ₽</div>
+            <div class="text-muted">
+                С абонента в месяц · {{ summary.active_subscriptions }} активных
+            </div>
+            {% if summary.active_by_type %}
+            <div class="text-muted small">
+                {% for sub_type, count in summary.active_by_type | dictsort %}
+                    {{ sub_type }} {{ count }}{% if not loop.last %} · {% endif %}
+                {% endfor %}
+            </div>
+            {% endif %}
         </div>
     </div>
 </div>
 
-{# ── Ряд 1б: конверсия ────────────────────────────────────────────────── #}
+{# ── Ряд 1б: MRR, run-rate и конверсия ───────────────────────────────── #}
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">MRR</div>
+            <div class="h1 mb-0">
+                {{ "{:,}".format(summary.mrr).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                Подписочная выручка в месяц, без пиков от годовых платежей
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">ARPPU за {{ year }}</div>
+            <div class="h1 mb-0 text-muted">
+                {{ "%.0f"|format(summary.arppu_yearly) }} ₽
+            </div>
+            <div class="text-muted">
+                Сколько заплатил один платящий за год · средний чек
+                {{ "%.0f"|format(summary.avg_check) }} ₽
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">Расходы в месяц</div>
+            <div class="h1 mb-0">
+                {{ "{:,}".format(run_rate.monthly_expenses).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                {% if run_rate.reference_month %}
+                    По месяцу {{ run_rate.reference_month }}{% if not run_rate.is_current_month %}
+                        <span class="text-warning">(не текущий)</span>
+                    {% endif %}
+                {% else %}
+                    <span class="text-danger">нет данных</span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="col-sm-6 col-lg-3">
+    <div class="card">
+        <div class="card-body">
+            <div class="subheader">Среднее по {{ year }} (справочно)</div>
+            <div class="h1 mb-0 text-muted">
+                {{ "{:,}".format(breakeven.monthly_avg_historical).replace(",", " ") }} ₽
+            </div>
+            <div class="text-muted">
+                Смешивает месяцы, когда парк был меньше — в расчёт не идёт
+            </div>
+        </div>
+    </div>
+</div>
 
 <div class="col-sm-6 col-lg-3">
     <div class="card">
@@ -60,6 +165,75 @@
             <div class="subheader">Платящие / Всего</div>
             <div class="h1 mb-0">{{ summary.paying_users }} / {{ summary.total_users }}</div>
             <div class="text-muted">Конверсия: {{ "%.1f"|format(summary.conversion_pct) }}%</div>
+        </div>
+    </div>
+</div>
+
+{# ── Ряд 1в: юнит-экономика ───────────────────────────────────────────────
+   Две цифры, сравнение которых и есть ответ «сходится ли бизнес». До #467 их
+   на дашборде не было вовсе, и убыток приходилось искать SQL-запросом. #}
+
+<div class="col-12">
+    <div class="card {{ 'border-danger' if unit.margin_per_sub < 0 else '' }}">
+        <div class="card-header">
+            <h3 class="card-title">Юнит-экономика — экономика одного абонента</h3>
+        </div>
+        <div class="card-body">
+            <div class="row">
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Выручка на абонент-месяц</div>
+                    <div class="h2 mb-0">
+                        {{ "%.0f"|format(unit.revenue_per_sub_month) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {{ unit.sold_subscription_months }} проданных абонент-месяцев
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Себестоимость абонента</div>
+                    <div class="h2 mb-0">
+                        {{ "%.0f"|format(unit.cost_per_sub) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {{ "{:,}".format(unit.monthly_run_rate).replace(",", " ") }} ₽
+                        на {{ unit.active_subscriptions }} абонентов
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Маржа на абонента</div>
+                    <div class="h2 mb-0 {{ 'text-danger' if unit.margin_per_sub < 0 else 'text-success' }}">
+                        {{ "%+.0f"|format(unit.margin_per_sub) }} ₽
+                    </div>
+                    <div class="text-muted small">
+                        {% if unit.margin_per_sub < 0 %}
+                            Убыток с каждого абонента
+                        {% else %}
+                            Прибыль с каждого абонента
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="col-sm-6 col-lg-3">
+                    <div class="subheader">Безубыточность в абонентах</div>
+                    <div class="h2 mb-0">
+                        {% if unit.breakeven_subscriptions %}
+                            {{ unit.breakeven_subscriptions }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </div>
+                    <div class="text-muted small">
+                        сейчас {{ unit.active_subscriptions }}
+                    </div>
+                </div>
+            </div>
+            {% if unit.margin_per_sub < 0 %}
+            <div class="alert alert-danger mt-3 mb-0" role="alert">
+                Структурный убыток: абонент приносит
+                {{ "%.0f"|format(unit.revenue_per_sub_month) }} ₽ в месяц и обходится в
+                {{ "%.0f"|format(unit.cost_per_sub) }} ₽. Рост числа абонентов на
+                текущем прайсе убыток увеличивает, а не сокращает.
+            </div>
+            {% endif %}
         </div>
     </div>
 </div>
@@ -92,6 +266,60 @@
     </div>
 </div>
 
+{# ── Ряд 2б: расход по нодам ──────────────────────────────────────────────
+   Разрез, который находит простаивающие серверы: NYC и PRG держались за
+   1 062 ₽/мес без единого конфига и нигде этого не было видно (#472). #}
+
+<div class="col-12">
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Расход по нодам</h3>
+            {% if node_costs | selectattr('is_idle') | first %}
+            <span class="badge bg-danger ms-2">есть простаивающие</span>
+            {% endif %}
+        </div>
+        <div class="card-body p-0">
+            {% if node_costs %}
+            <table class="table card-table table-vcenter">
+                <thead>
+                    <tr>
+                        <th>Нода</th>
+                        <th class="text-end">₽/мес</th>
+                        <th class="text-end">Абонентов</th>
+                        <th class="text-end">₽/абонента</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in node_costs %}
+                    <tr {% if row.is_idle %}class="table-danger"{% endif %}>
+                        <td>
+                            {{ row.location }}
+                            {% if row.is_idle %}
+                            <span class="badge bg-danger ms-1">простаивает</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            {{ "{:,}".format(row.monthly_cost).replace(",", " ") }}
+                        </td>
+                        <td class="text-end">{{ row.active_configs }}</td>
+                        <td class="text-end">
+                            {% if row.cost_per_config is none %}
+                                <span class="text-danger">∞</span>
+                            {% else %}
+                                {{ "%.0f"|format(row.cost_per_config) }}
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <p class="text-muted p-3 mb-0">Нет данных о расходах</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
 {# ── Ряд 3: Trend chart + Безубыточность ─────────────────────────────── #}
 
 <div class="col-lg-8">
@@ -112,7 +340,7 @@
         <div class="card-header"><h3 class="card-title">Безубыточность</h3></div>
         <div class="card-body">
             <div class="mb-3">
-                <div class="subheader">Расходы / мес</div>
+                <div class="subheader">Расходы / мес (run-rate)</div>
                 <div class="h3">{{ "{:,}".format(breakeven.monthly_expenses).replace(",", " ") }} ₽</div>
             </div>
             <div class="mb-3">
@@ -122,6 +350,15 @@
             <div class="mb-3">
                 <div class="subheader">Нужно платежей</div>
                 <div class="h3">{{ breakeven.payments_needed }}</div>
+            </div>
+            <div class="mb-3">
+                <div class="subheader">Нужно абонентов</div>
+                <div class="h3">
+                    {{ breakeven.breakeven_subscriptions or "—" }}
+                    <span class="text-muted fs-4">
+                        / сейчас {{ breakeven.current_subscriptions }}
+                    </span>
+                </div>
             </div>
             <div class="mb-3">
                 <div class="subheader">Сейчас за месяц</div>
@@ -202,6 +439,19 @@
                     pointRadius: 4,
                     pointBackgroundColor: '#4f46e5',
                     order: 1,
+                },
+                {
+                    {# Ровная линия: MRR — текущий срез, а не история по
+                       месяцам. Нужна рядом с кассой, чтобы было видно, что
+                       пики дохода — это годовые платежи, а не приток. #}
+                    label: 'MRR (сейчас)',
+                    data: {{ pnl_mrr | tojson }},
+                    type: 'line',
+                    borderColor: '#f59f00',
+                    borderDash: [6, 4],
+                    fill: false,
+                    pointRadius: 0,
+                    order: 0,
                 },
             ],
         },
