@@ -29,8 +29,8 @@ async def test_get_monthly_pnl_merges_revenue_and_expenses(service, mock_session
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-10", 10000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 3000)])
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={"2026-10": {"server": 3000}}
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-10": {"server"}}
         )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
@@ -52,8 +52,8 @@ async def test_get_monthly_pnl_different_months(service, mock_session):
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-10", 10000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-11", 3000)])
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={"2026-11": {"server": 3000}}
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-11": {"server"}}
         )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
@@ -79,7 +79,7 @@ async def test_get_monthly_pnl_marks_month_without_server_expenses(
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-12", 5000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[])
-        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+        exp_dao.get_entered_category_months = AsyncMock(return_value={})
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
 
@@ -100,8 +100,8 @@ async def test_get_monthly_pnl_domain_only_month_is_not_entered(service, mock_se
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-12", 5000)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-12", 200)])
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={"2026-12": {"domain": 200}}
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-12": {"domain"}}
         )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
@@ -118,8 +118,8 @@ async def test_get_monthly_pnl_margin_minus_100_without_revenue(service, mock_se
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-02", 8104)])
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={"2026-02": {"server": 8104}}
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-02": {"server"}}
         )
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
@@ -137,11 +137,44 @@ async def test_get_monthly_pnl_margin_zero_when_nothing_happened(service, mock_s
     ):
         pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-02", 0)])
         exp_dao.get_monthly_totals = AsyncMock(return_value=[])
-        exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+        exp_dao.get_entered_category_months = AsyncMock(return_value={})
 
         result = await service.get_monthly_pnl(session=mock_session, year=2026)
 
     assert result[0].margin_pct == 0.0
+
+
+@pytest.mark.asyncio
+async def test_get_monthly_pnl_drops_future_months(service, mock_session):
+    """Доли, которыми платёж покрывает будущие месяцы, в P&L не попадают.
+
+    Годовой платёж раскладывается на двенадцать месяцев вперёд, и без
+    обрезки P&L дорисовывал бы месяцы, которых ещё не было, с расходом,
+    нулевой выручкой и маржой -100%.
+    """
+    with (
+        patch("api.finance.services.PaymentTransactionDAO") as pay_dao,
+        patch("api.finance.services.ExpenseDAO") as exp_dao,
+        patch("api.finance.services.datetime") as dt,
+    ):
+        dt.now.return_value = datetime(2026, 3, 15)
+        pay_dao.get_monthly_revenue = AsyncMock(return_value=[("2026-01", 5000)])
+        exp_dao.get_monthly_totals = AsyncMock(
+            return_value=[
+                ("2026-01", 1000),
+                ("2026-02", 1000),
+                ("2026-03", 1000),
+                ("2026-04", 1000),
+                ("2026-12", 1000),
+            ]
+        )
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-01": {"server"}}
+        )
+
+        result = await service.get_monthly_pnl(session=mock_session, year=2026)
+
+    assert [row.month for row in result] == ["2026-01", "2026-02", "2026-03"]
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +211,7 @@ def _patch_summary_daos(
     exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 30000)])
     user_dao.count_all = AsyncMock(return_value=total_users)
     sub_dao.count_active = AsyncMock(return_value=active_subs)
+    sub_dao.count_active_by_type = AsyncMock(return_value={"standard": active_subs})
     return [pay, exp, usr, sub]
 
 
@@ -236,21 +270,43 @@ async def test_get_yearly_summary_zero_division(service, mock_session):
 # ---------------------------------------------------------------------------
 
 
+def _patch_run_rate_dao(totals, entered=None):
+    """Патчит ExpenseDAO для get_run_rate.
+
+    `totals` — амортизированные итоги месяцев (из них берётся сумма),
+    `entered` — категории, реально внесённые в месяц (по ним выбирается
+    опорный месяц). По умолчанию считается, что всё внесено руками в свой же
+    месяц — это обычный случай помесячной оплаты.
+    """
+    patcher = patch("api.finance.services.ExpenseDAO")
+    exp_dao = patcher.start()
+    exp_dao.get_monthly_category_totals = AsyncMock(return_value=totals)
+    exp_dao.get_entered_category_months = AsyncMock(
+        return_value=(
+            entered
+            if entered is not None
+            else {month: set(cats) for month, cats in totals.items()}
+        )
+    )
+    return patcher
+
+
 @pytest.mark.asyncio
 async def test_get_run_rate_uses_current_month_when_entered(service, mock_session):
     """Если расходы за текущий месяц внесены, run-rate берётся из него."""
-    with patch("api.finance.services.ExpenseDAO") as exp_dao:
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={
-                "2026-11": {"server": 7000},
-                "2026-12": {"server": 8000, "domain": 104},
-            }
-        )
-
+    patcher = _patch_run_rate_dao(
+        {
+            "2026-11": {"server": 7000},
+            "2026-12": {"server": 8000, "domain": 104},
+        }
+    )
+    try:
         result = await service.get_run_rate(
             session=mock_session,
             on_date=datetime(2026, 12, 24),
         )
+    finally:
+        patcher.stop()
 
     assert result.monthly_expenses == 8104
     assert result.reference_month == "2026-12"
@@ -264,15 +320,14 @@ async def test_get_run_rate_falls_back_to_last_entered_month(service, mock_sessi
     Расходы вносятся вручную, поэтому 24-го числа текущий месяц обычно ещё
     пуст — показывать 0 ₽ значит врать (#467, дефект 2).
     """
-    with patch("api.finance.services.ExpenseDAO") as exp_dao:
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={"2026-11": {"server": 8104}}
-        )
-
+    patcher = _patch_run_rate_dao({"2026-11": {"server": 8104}})
+    try:
         result = await service.get_run_rate(
             session=mock_session,
             on_date=datetime(2026, 12, 24),
         )
+    finally:
+        patcher.stop()
 
     assert result.monthly_expenses == 8104
     assert result.reference_month == "2026-11"
@@ -280,20 +335,80 @@ async def test_get_run_rate_falls_back_to_last_entered_month(service, mock_sessi
 
 
 @pytest.mark.asyncio
+async def test_get_run_rate_ignores_months_covered_only_by_amortization(
+    service, mock_session
+):
+    """Месяц, покрытый только долей прежнего платежа, опорным не становится.
+
+    Серверы оплачиваются помесячно (7 000 ₽), и в ноябре разом прошёл годовой
+    платёж. Декабрьскую долю этого платежа амортизация ставит в декабрь, и
+    если судить о полноте по ней, run-rate упадёт с 7 100 ₽ до 100 ₽ — ровно
+    то занижение вдвое, против которого заведён #467, только молча и без
+    плашки.
+    """
+    patcher = _patch_run_rate_dao(
+        totals={
+            "2026-11": {"server": 7100},
+            "2026-12": {"server": 100},
+        },
+        entered={"2026-11": {"server"}},
+    )
+    try:
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 15),
+        )
+    finally:
+        patcher.stop()
+
+    assert result.reference_month == "2026-11"
+    assert result.monthly_expenses == 7100
+    assert result.is_current_month is False
+
+
+@pytest.mark.asyncio
+async def test_get_run_rate_counts_amortized_share_of_entered_month(
+    service, mock_session
+):
+    """Сумма опорного месяца включает доли прежних многомесячных платежей.
+
+    Обратная сторона предыдущего теста: как только декабрьские серверы
+    внесены, декабрь становится опорным — и его стоимость складывается из
+    внесённых 7 000 ₽ и доли годового платежа, которую декабрь тоже
+    оплачивает.
+    """
+    patcher = _patch_run_rate_dao(
+        totals={"2026-12": {"server": 7100}},
+        entered={"2026-12": {"server"}},
+    )
+    try:
+        result = await service.get_run_rate(
+            session=mock_session,
+            on_date=datetime(2026, 12, 15),
+        )
+    finally:
+        patcher.stop()
+
+    assert result.reference_month == "2026-12"
+    assert result.monthly_expenses == 7100
+
+
+@pytest.mark.asyncio
 async def test_get_run_rate_ignores_future_months(service, mock_session):
     """Месяцы позже текущего опорными не становятся."""
-    with patch("api.finance.services.ExpenseDAO") as exp_dao:
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={
-                "2026-11": {"server": 8104},
-                "2027-03": {"server": 99999},
-            }
-        )
-
+    patcher = _patch_run_rate_dao(
+        {
+            "2026-11": {"server": 8104},
+            "2027-03": {"server": 99999},
+        }
+    )
+    try:
         result = await service.get_run_rate(
             session=mock_session,
             on_date=datetime(2026, 12, 24),
         )
+    finally:
+        patcher.stop()
 
     assert result.reference_month == "2026-11"
     assert result.monthly_expenses == 8104
@@ -302,18 +417,19 @@ async def test_get_run_rate_ignores_future_months(service, mock_session):
 @pytest.mark.asyncio
 async def test_get_run_rate_skips_months_without_server_category(service, mock_session):
     """Месяц с одним доменом опорным не считается — это неполные данные."""
-    with patch("api.finance.services.ExpenseDAO") as exp_dao:
-        exp_dao.get_monthly_category_totals = AsyncMock(
-            return_value={
-                "2026-10": {"server": 8104},
-                "2026-11": {"domain": 200},
-            }
-        )
-
+    patcher = _patch_run_rate_dao(
+        {
+            "2026-10": {"server": 8104},
+            "2026-11": {"domain": 200},
+        }
+    )
+    try:
         result = await service.get_run_rate(
             session=mock_session,
             on_date=datetime(2026, 12, 24),
         )
+    finally:
+        patcher.stop()
 
     assert result.reference_month == "2026-10"
 
@@ -323,6 +439,7 @@ async def test_get_run_rate_without_any_data(service, mock_session):
     """Без единой записи SERVER run-rate нулевой и честно это сообщает."""
     with patch("api.finance.services.ExpenseDAO") as exp_dao:
         exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+        exp_dao.get_entered_category_months = AsyncMock(return_value={})
 
         result = await service.get_run_rate(
             session=mock_session,
@@ -355,10 +472,10 @@ def _patch_unit_daos(
     pay_dao.get_year_income = AsyncMock(return_value=year_income)
     pay_dao.get_sold_subscription_months = AsyncMock(return_value=sold_months)
     sub_dao.count_active = AsyncMock(return_value=active_subs)
-    exp_dao.get_monthly_category_totals = AsyncMock(
-        return_value=(
-            {run_rate_month: {"server": run_rate_amount}} if run_rate_month else {}
-        )
+    totals = {run_rate_month: {"server": run_rate_amount}} if run_rate_month else {}
+    exp_dao.get_monthly_category_totals = AsyncMock(return_value=totals)
+    exp_dao.get_entered_category_months = AsyncMock(
+        return_value={month: set(cats) for month, cats in totals.items()}
     )
     return [pay, exp, sub]
 
@@ -464,10 +581,13 @@ async def test_get_breakeven_uses_run_rate_not_yearly_average(service, mock_sess
         patch("api.finance.services.SubscriptionDAO") as sub_dao,
         patch("api.finance.services.datetime") as mock_dt,
     ):
-        mock_dt.now.return_value = MagicMock(year=2026, month=10)
+        mock_dt.now.return_value = datetime(2026, 10, 15)
         exp_dao.get_monthly_totals = AsyncMock(return_value=[("2026-10", 30000)])
         exp_dao.get_monthly_category_totals = AsyncMock(
             return_value={"2026-10": {"server": 8104}}
+        )
+        exp_dao.get_entered_category_months = AsyncMock(
+            return_value={"2026-10": {"server"}}
         )
         pay_dao.get_year_income = AsyncMock(return_value=100000)
         pay_dao.count_paid_transactions = AsyncMock(return_value=200)
@@ -495,9 +615,10 @@ async def test_get_breakeven_zero_avg_check(service, mock_session):
         patch("api.finance.services.SubscriptionDAO") as sub_dao,
         patch("api.finance.services.datetime") as mock_dt,
     ):
-        mock_dt.now.return_value = MagicMock(year=2026, month=10)
+        mock_dt.now.return_value = datetime(2026, 10, 15)
         exp_dao.get_monthly_totals = AsyncMock(return_value=[])
         exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+        exp_dao.get_entered_category_months = AsyncMock(return_value={})
         pay_dao.get_year_income = AsyncMock(return_value=0)
         pay_dao.count_paid_transactions = AsyncMock(return_value=0)
         pay_dao.count_monthly_payments = AsyncMock(return_value=0)

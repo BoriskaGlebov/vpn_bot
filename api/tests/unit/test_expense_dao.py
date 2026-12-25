@@ -253,6 +253,64 @@ async def test_get_monthly_category_totals_omits_empty_months(session):
 
 
 # ---------------------------------------------------------------------------
+# get_entered_category_months
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_entered_months_count_rows_not_amortized_shares(session):
+    """Полнота месяца меряется внесёнными строками, а не долями платежа.
+
+    Годовой платёж покрывает двенадцать месяцев, и амортизация ставит долю в
+    каждый. Если считать такой месяц заполненным, run-rate упадёт до одной
+    доли, а плашка «расходы не внесены» не покажется — то самое занижение
+    вдвое, против которого заведён #467.
+    """
+    await _add(
+        session,
+        amount=1200,
+        period_start=date(2026, 1, 1),
+        recurrence_months=12,
+    )
+
+    totals = await ExpenseDAO.get_monthly_category_totals(session=session, year=2026)
+    entered = await ExpenseDAO.get_entered_category_months(session=session, year=2026)
+
+    assert len(totals) == 12
+    assert list(entered) == ["2026-01"]
+    assert entered["2026-01"] == {ExpenseCategory.SERVER.value}
+
+
+@pytest.mark.asyncio
+async def test_entered_months_keep_categories_apart(session):
+    """Месяц с одним доменом не выглядит месяцем с внесёнными серверами."""
+    await _add(
+        session,
+        amount=200,
+        category=ExpenseCategory.DOMAIN,
+        period_start=date(2026, 7, 1),
+    )
+    await _add(session, amount=7000, period_start=date(2026, 8, 1))
+
+    entered = await ExpenseDAO.get_entered_category_months(session=session, year=2026)
+
+    assert entered == {
+        "2026-07": {ExpenseCategory.DOMAIN.value},
+        "2026-08": {ExpenseCategory.SERVER.value},
+    }
+
+
+@pytest.mark.asyncio
+async def test_entered_months_ignore_other_years(session):
+    """Платёж прошлого года не делает заполненным месяц запрошенного."""
+    await _add(session, amount=7000, period_start=date(2025, 12, 1))
+
+    entered = await ExpenseDAO.get_entered_category_months(session=session, year=2026)
+
+    assert entered == {}
+
+
+# ---------------------------------------------------------------------------
 # get_yearly_by_category
 # ---------------------------------------------------------------------------
 

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from dataclasses import dataclass
 
 from loguru import logger
@@ -15,6 +16,8 @@ from api.subscription.models import DEVICE_LIMITS
 from api.users.models import User
 from api.vpn.models import VPNConfig, VPNConfigStatus
 from api.vpn.schemas import SVPNUserConfigsFilter
+from shared.enums.vpn_enum import VPNBackend
+from shared.vpn.locations import REMNAWAVE_NODE
 
 
 @dataclass(frozen=True)
@@ -39,23 +42,30 @@ class VPNConfigDAO(BaseDAO[VPNConfig]):
         Учитываются только конфиги в статусе ACTIVE: помеченные на удаление и
         удалённые нагрузку на сервер больше не создают.
 
-        Конфиги без ноды (подписка Remnawave — одна панель на все локации)
-        приходят под ключом `None` и ни на какую ноду не относятся.
+        Подписки Remnawave хранятся без ноды (одна панель на все локации),
+        но нагрузку на железо создают такую же, поэтому считаются под ключом
+        `REMNAWAVE_NODE`, а не теряются в `None`. Ключ `None` остаётся за
+        конфигами, у которых ноды нет и бэкенд не панельный.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
 
         Returns
-            dict[str | None, int]: `{'ru': 64, 'de': 40, None: 12}`.
+            dict[str | None, int]: `{'ru': 64, 'remnawave': 12}`.
 
         """
         query = (
-            select(cls.model.node_name, func.count())
+            select(cls.model.node_name, cls.model.backend, func.count())
             .where(cls.model.status == VPNConfigStatus.ACTIVE)
-            .group_by(cls.model.node_name)
+            .group_by(cls.model.node_name, cls.model.backend)
         )
         result = await session.execute(query)
-        return {node_name: int(count) for node_name, count in result.all()}
+
+        counts: dict[str | None, int] = defaultdict(int)
+        for node_name, backend, count in result.all():
+            key = REMNAWAVE_NODE if backend == VPNBackend.REMNAWAVE else node_name
+            counts[key] += int(count)
+        return dict(counts)
 
     @classmethod
     async def get_limit_status(

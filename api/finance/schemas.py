@@ -45,6 +45,10 @@ class SYearlySummary(BaseModel):
             (`total_revenue / paying_users`). Прежнее значение поля `arpu`,
             переименованное под свой настоящий смысл.
         active_subscriptions: Кол-во действующих подписок — знаменатель ARPU.
+        active_by_type: Те же подписки в разрезе тарифа — из чего состоит
+            знаменатель ARPU и себестоимости абонента: тариф меняет и цену, и
+            число устройств, то есть нагрузку на серверы. Подписки без типа
+            идут под ключом 'unknown'.
         sold_subscription_months: Сумма проданных абонент-месяцев за год.
         paying_users: Кол-во уникальных плательщиков.
         total_users: Общее кол-во пользователей.
@@ -61,6 +65,7 @@ class SYearlySummary(BaseModel):
     arpu: float
     arppu_yearly: float
     active_subscriptions: int
+    active_by_type: dict[str, int]
     sold_subscription_months: int
     paying_users: int
     total_users: int

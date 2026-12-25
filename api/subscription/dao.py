@@ -50,7 +50,7 @@ class SubscriptionDAO(BaseDAO[Subscription]):
             int: Кол-во активных неистёкших подписок.
 
         """
-        stmt = select(func.coalesce(func.count(), 0)).where(cls.active_condition())
+        stmt = select(func.count()).where(cls.active_condition())
         result = await session.execute(stmt)
         return int(result.scalar_one())
 

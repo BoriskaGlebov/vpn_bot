@@ -27,9 +27,27 @@ class FinanceDashboardView(BaseView):
         async with async_session() as session:
             pnl = await service.get_monthly_pnl(session=session, year=year)
             summary = await service.get_yearly_summary(session=session, year=year)
-            breakeven = await service.get_breakeven(session=session)
-            unit = await service.get_unit_economics(session=session, year=year)
-            node_costs = await service.get_node_costs(session=session)
+            # Run-rate считается один раз на страницу и передаётся дальше:
+            # карточка «Расходы в месяц», себестоимость абонента, разрез по
+            # нодам и безубыточность обязаны говорить об одном и том же
+            # месяце. Независимые расчёты — это механизм, которым дашборд
+            # начинает себе противоречить.
+            run_rate = await service.get_run_rate(session=session, on_date=now)
+            unit = await service.get_unit_economics(
+                session=session,
+                year=year,
+                run_rate=run_rate,
+            )
+            breakeven = await service.get_breakeven(
+                session=session,
+                economics=unit,
+                run_rate=run_rate,
+            )
+            node_costs = await service.get_node_costs(
+                session=session,
+                on_date=now,
+                run_rate=run_rate,
+            )
             trend = await service.get_trend(session=session, months=6)
             expense_by_cat = await ExpenseDAO.get_yearly_by_category(
                 session=session,
@@ -79,9 +97,7 @@ class FinanceDashboardView(BaseView):
             "breakeven": breakeven,
             "unit": unit,
             "node_costs": node_costs,
-            # Тот же объект, что считал безубыточность — отдельный запрос дал
-            # бы те же цифры и ещё один проход по расходам.
-            "run_rate": breakeven.run_rate,
+            "run_rate": run_rate,
             "breakeven_pct": min(breakeven_pct, 100),
             "pnl_months": pnl_months,
             "pnl_mrr": pnl_mrr,

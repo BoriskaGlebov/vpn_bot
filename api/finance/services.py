@@ -5,7 +5,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.core.config import settings_api
-from api.expense.dao import ExpenseDAO
+from api.expense.dao import ExpenseDAO, month_key
 from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
@@ -20,7 +20,12 @@ from api.subscription.dao import SubscriptionDAO
 from api.users.dao import UserDAO
 from api.vpn.dao import VPNConfigDAO
 from shared.enums.expense_enum import ExpenseCategory
-from shared.vpn.locations import RU_AUTO_LOCATION, RU_AUTO_NODE
+from shared.vpn.locations import (
+    REMNAWAVE_LOCATION,
+    REMNAWAVE_NODE,
+    RU_AUTO_LOCATION,
+    RU_AUTO_NODE,
+)
 
 # Категория, по которой судят о полноте данных за месяц: серверы — основная и
 # самая регулярная статья, и если за месяц нет ни одной записи SERVER, значит
@@ -58,8 +63,14 @@ class FinanceService:
     ) -> list[SMonthlyPnL]:
         """P&L по месяцам за указанный год.
 
-        Сопоставляет помесячную выручку (PAID-транзакции) с помесячными
-        расходами (Expense.period_start).
+        Сопоставляет помесячную выручку (PAID-транзакции) с амортизированными
+        расходами месяца.
+
+        Ряд обрезается текущим месяцем. Амортизация раскладывает платёж на
+        все покрываемые месяцы, в том числе ещё не наступившие: годовой
+        платёж, внесённый в январе, иначе дорисовал бы одиннадцать месяцев с
+        расходом, нулевой выручкой и маржой -100%. Расход там настоящий
+        (деньги уплачены), но месяца ещё не было, и в P&L ему не место.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
@@ -78,13 +89,18 @@ class FinanceService:
             session=session,
             year=year,
         )
-        by_category = await ExpenseDAO.get_monthly_category_totals(
+        entered = await ExpenseDAO.get_entered_category_months(
             session=session,
             year=year,
         )
         revenue_map = dict(revenue_rows)
         expense_map = dict(expense_rows)
-        all_months = sorted(set(revenue_map) | set(expense_map))
+        current_month = month_key(datetime.now(tz=settings_api.core.tzinfo).date())
+        all_months = sorted(
+            month
+            for month in set(revenue_map) | set(expense_map)
+            if month <= current_month
+        )
 
         result: list[SMonthlyPnL] = []
         for month in all_months:
@@ -98,8 +114,7 @@ class FinanceService:
                     expenses=exp,
                     profit=profit,
                     margin_pct=_margin_pct(revenue=rev, expenses=exp),
-                    expenses_entered=COMPLETENESS_CATEGORY
-                    in by_category.get(month, {}),
+                    expenses_entered=COMPLETENESS_CATEGORY in entered.get(month, set()),
                 )
             )
         logger.info("[FINANCE] P&L за {} год: {} месяцев", year, len(result))
@@ -149,6 +164,7 @@ class FinanceService:
 
         mrr = await PaymentTransactionDAO.get_mrr(session=session)
         active_subscriptions = await SubscriptionDAO.count_active(session=session)
+        active_by_type = await SubscriptionDAO.count_active_by_type(session=session)
         sold_months = await PaymentTransactionDAO.get_sold_subscription_months(
             session=session,
             year=year,
@@ -171,6 +187,7 @@ class FinanceService:
             arpu=arpu,
             arppu_yearly=arppu_yearly,
             active_subscriptions=active_subscriptions,
+            active_by_type=active_by_type,
             sold_subscription_months=sold_months,
             paying_users=paying_users,
             total_users=total_users,
@@ -189,8 +206,16 @@ class FinanceService:
         Расходы вводятся вручную по одному платежу на запись, поэтому на
         середину месяца текущий месяц обычно ещё пуст, а его нулевой итог —
         не факт, а отсутствие данных. Опорным берётся последний месяц, в
-        котором есть хоть одна запись категории SERVER, и возвращается его
-        амортизированный итог.
+        который **внесён** хотя бы один платёж категории SERVER, и
+        возвращается его амортизированный итог.
+
+        Выбор опорного месяца и его сумма берутся из разных источников
+        намеренно. Полнота — по факту ввода (`get_entered_category_months`,
+        то есть по `period_start` строк), иначе годовой платёж сделал бы
+        «заполненными» двенадцать месяцев вперёд и run-rate упал бы до одной
+        своей доли без всякого предупреждения. Сумма — амортизированная
+        (`get_monthly_category_totals`), потому что доли более ранних
+        квартальных и годовых платежей этот месяц действительно оплачивают.
 
         Почему именно амортизированный итог месяца, а не «сумма действующих
         строк»: при модели «одна строка = один платёж» строка не несёт
@@ -210,11 +235,12 @@ class FinanceService:
 
         """
         now = on_date or datetime.now(tz=settings_api.core.tzinfo)
-        current_month = f"{now.year:04d}-{now.month:02d}"
+        current_month = month_key(now.date())
 
         # Опорным может оказаться декабрь прошлого года, если январь ещё не
         # внесён, поэтому смотрим два года.
         by_category: dict[str, dict[str, int]] = {}
+        entered: dict[str, set[str]] = {}
         for year in (now.year - 1, now.year):
             by_category.update(
                 await ExpenseDAO.get_monthly_category_totals(
@@ -222,15 +248,21 @@ class FinanceService:
                     year=year,
                 )
             )
+            entered.update(
+                await ExpenseDAO.get_entered_category_months(
+                    session=session,
+                    year=year,
+                )
+            )
 
-        entered = sorted(
+        candidates = sorted(
             month
-            for month, cats in by_category.items()
+            for month, cats in entered.items()
             if month <= current_month and COMPLETENESS_CATEGORY in cats
         )
-        if not entered:
+        if not candidates:
             logger.warning(
-                "[FINANCE] Run-rate: нет ни одного месяца с расходами SERVER"
+                "[FINANCE] Run-rate: нет ни одного месяца с внесёнными расходами SERVER"
             )
             return SRunRate(
                 monthly_expenses=0,
@@ -239,8 +271,8 @@ class FinanceService:
                 by_category={},
             )
 
-        reference_month = entered[-1]
-        cats = by_category[reference_month]
+        reference_month = candidates[-1]
+        cats = by_category.get(reference_month, {})
         run_rate = SRunRate(
             monthly_expenses=sum(cats.values()),
             reference_month=reference_month,
@@ -259,6 +291,7 @@ class FinanceService:
         self,
         session: AsyncSession,
         year: int | None = None,
+        run_rate: SRunRate | None = None,
     ) -> SUnitEconomics:
         """Считает экономику одного абонента: выручку, себестоимость, маржу.
 
@@ -281,6 +314,10 @@ class FinanceService:
         Args:
             session: Асинхронная SQLAlchemy-сессия.
             year: Год для выручки (по умолчанию текущий).
+            run_rate: Уже посчитанный run-rate. Дашборд считает его один раз
+                на страницу и передаёт сюда: четыре независимых расчёта одной
+                цифры — это механизм, которым дашборд начинает себе
+                противоречить.
 
         Returns
             SUnitEconomics: Выручка, себестоимость и маржа на абонента.
@@ -298,7 +335,8 @@ class FinanceService:
             year=target_year,
         )
         active_subscriptions = await SubscriptionDAO.count_active(session=session)
-        run_rate = await self.get_run_rate(session=session)
+        if run_rate is None:
+            run_rate = await self.get_run_rate(session=session)
 
         revenue_per_sub_month = (
             round(total_revenue / sold_months, 2) if sold_months else 0.0
@@ -336,6 +374,7 @@ class FinanceService:
         self,
         session: AsyncSession,
         on_date: datetime | None = None,
+        run_rate: SRunRate | None = None,
     ) -> list[SNodeCost]:
         """Считает расход на ноду и нагрузку на неё в абонентах.
 
@@ -349,19 +388,27 @@ class FinanceService:
         показывал бы полную стоимость при нуле абонентов и возглавлял список
         простаивающих серверов, а «ru_auto» висел бы бесплатной строкой.
 
+        Подписки Remnawave идут строкой `REMNAWAVE_NODE`: ноды у них нет (одна
+        панель на все локации), но нагрузка на железо от них такая же, и
+        платежи за серверы панели размечаются тем же именем. Иначе абоненты
+        панели попадали в строку «без привязки к ноде» к домену и рекламе, и
+        цена за абонента там складывалась из несвязанных чисел.
+
         Сортировка: сначала ноды с расходом и нулём конфигов — ради них
         разрез и нужен, — затем по убыванию цены за конфиг.
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
             on_date: Дата расчёта (по умолчанию «сейчас»).
+            run_rate: Уже посчитанный run-rate — см. `get_unit_economics`.
 
         Returns
             list[SNodeCost]: Строки разреза, простаивающие ноды первыми.
 
         """
         now = on_date or datetime.now(tz=settings_api.core.tzinfo)
-        run_rate = await self.get_run_rate(session=session, on_date=now)
+        if run_rate is None:
+            run_rate = await self.get_run_rate(session=session, on_date=now)
         if run_rate.reference_month is None:
             logger.warning("[FINANCE] Разрез по нодам: расходы не внесены")
             return []
@@ -395,6 +442,8 @@ class FinanceService:
                 location = "Без привязки к ноде"
             elif node_name == RU_AUTO_NODE:
                 location = RU_AUTO_LOCATION
+            elif node_name == REMNAWAVE_NODE:
+                location = REMNAWAVE_LOCATION
             elif node_name in display:
                 location = display[node_name].country_with_flag
             else:
@@ -433,7 +482,12 @@ class FinanceService:
         )
         return rows
 
-    async def get_breakeven(self, session: AsyncSession) -> SBreakevenInfo:
+    async def get_breakeven(
+        self,
+        session: AsyncSession,
+        economics: SUnitEconomics | None = None,
+        run_rate: SRunRate | None = None,
+    ) -> SBreakevenInfo:
         """Точка безубыточности: сколько платежей нужно в месяц.
 
         Расчёт:
@@ -451,6 +505,12 @@ class FinanceService:
 
         Args:
             session: Асинхронная SQLAlchemy-сессия.
+            economics: Уже посчитанная юнит-экономика. Дашборд считает её один
+                раз на страницу и передаёт сюда — отсюда берутся
+                безубыточность в абонентах и их текущее число.
+            run_rate: Уже посчитанный run-rate — тот же, из которого считалась
+                `economics`, иначе карточки одной страницы разъехались бы по
+                опорному месяцу.
 
         Returns
             SBreakevenInfo: Расчёт безубыточности.
@@ -460,15 +520,22 @@ class FinanceService:
         now = datetime.now(tz=tz)
         year = now.year
         month = now.month
+        current_month = month_key(now.date())
 
-        run_rate = await self.get_run_rate(session=session, on_date=now)
+        if run_rate is None:
+            run_rate = await self.get_run_rate(session=session, on_date=now)
         monthly_expenses = run_rate.monthly_expenses
 
         expense_rows = await ExpenseDAO.get_monthly_totals(
             session=session,
             year=year,
         )
-        total_expenses = sum(total for _, total in expense_rows)
+        # Только прошедшие месяцы: амортизация раскладывает платёж и на
+        # будущие, и «среднее за прошедшие месяцы» с ними перестало бы быть
+        # средним за прошедшие месяцы.
+        total_expenses = sum(
+            total for period, total in expense_rows if period <= current_month
+        )
         monthly_avg_historical = total_expenses // month if month else 0
 
         total_revenue = await PaymentTransactionDAO.get_year_income(
@@ -493,7 +560,12 @@ class FinanceService:
         # Безубыточность в абонентах считает get_unit_economics — она уже
         # знает и выручку на абонент-месяц, и run-rate; дублировать деление
         # здесь значило бы завести второй источник той же цифры.
-        economics = await self.get_unit_economics(session=session, year=year)
+        if economics is None:
+            economics = await self.get_unit_economics(
+                session=session,
+                year=year,
+                run_rate=run_rate,
+            )
 
         info = SBreakevenInfo(
             monthly_expenses=monthly_expenses,

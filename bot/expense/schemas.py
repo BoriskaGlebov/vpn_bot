@@ -20,6 +20,7 @@ class SYearlySummary(BaseModel):
     arpu: float
     arppu_yearly: float
     active_subscriptions: int
+    active_by_type: dict[str, int]
     sold_subscription_months: int
     paying_users: int
     total_users: int

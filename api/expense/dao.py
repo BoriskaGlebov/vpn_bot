@@ -9,6 +9,22 @@ from api.core.dao.base import BaseDAO
 from api.expense.models import Expense
 
 
+def month_key(value: date) -> str:
+    """Возвращает месяц даты в виде 'YYYY-MM'.
+
+    Формат сортируемый лексикографически — на этом держится сравнение
+    месяцев строками в аналитике (`month <= current_month`).
+
+    Args:
+        value: Любая дата.
+
+    Returns
+        str: Месяц в формате 'YYYY-MM'.
+
+    """
+    return f"{value.year:04d}-{value.month:02d}"
+
+
 def amortize(
     amount: int,
     period_start: date,
@@ -35,7 +51,7 @@ def amortize(
     for offset in range(recurrence_months):
         month = period_start + relativedelta(months=offset)
         share = base + 1 if offset < extra else base
-        parts.append((f"{month.year:04d}-{month.month:02d}", share))
+        parts.append((month_key(month), share))
     return parts
 
 
@@ -159,6 +175,41 @@ class ExpenseDAO(BaseDAO[Expense]):
                 if month.startswith(prefix):
                     totals[month][category.value] += share
         return {month: dict(by_cat) for month, by_cat in totals.items()}
+
+    @classmethod
+    async def get_entered_category_months(
+        cls,
+        session: AsyncSession,
+        year: int,
+    ) -> dict[str, set[str]]:
+        """Возвращает категории, записи которых реально внесены в каждый месяц.
+
+        Отвечает на вопрос «расходы за месяц уже внесли?» — и отвечает по
+        факту ввода, то есть по `period_start` самих строк, **без**
+        амортизации. Производный от `amortize` признак здесь не годится
+        принципиально: годовой платёж раскладывает доли на двенадцать месяцев
+        вперёд, и все они выглядели бы заполненными, хотя руками в них не
+        внесено ничего — именно так дашборд и занижал расходы (#467).
+
+        Args:
+            session: Асинхронная SQLAlchemy-сессия.
+            year: Год.
+
+        Returns
+            dict[str, set[str]]: `{'2026-12': {'server', 'domain'}}` — только
+            месяцы, в которые внесён хотя бы один платёж.
+
+        """
+        query = select(cls.model.category, cls.model.period_start).where(
+            cls.model.period_start >= date(year, 1, 1),
+            cls.model.period_start <= date(year, 12, 31),
+        )
+        result = await session.execute(query)
+
+        entered: dict[str, set[str]] = defaultdict(set)
+        for category, period_start in result.all():
+            entered[month_key(period_start)].add(category.value)
+        return dict(entered)
 
     @classmethod
     async def get_monthly_node_totals(

@@ -134,7 +134,7 @@ class ExpenseAdmin(ModelView, model=Expense):
     ) -> None:
         """Валидирует имя ноды при создании и редактировании записи.
 
-        Если `vpn_node_names` пустое (тесты, минимальный конфиг), валидация
+        Если `expense_node_names` пустое (тесты, минимальный конфиг), валидация
         пропускается — поведение идентично `ExpenseService._validate_node_name`.
 
         Args:
@@ -151,7 +151,7 @@ class ExpenseAdmin(ModelView, model=Expense):
         node_name: str | None = data.get("node_name") or None
         if node_name is None:
             return
-        known = settings_api.vpn_node_names
+        known = settings_api.expense_node_names
         if known and node_name not in known:
             raise ValueError(
                 f"Нода «{node_name}» не найдена в конфигурации. "

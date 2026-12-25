@@ -115,6 +115,7 @@ async def test_expense_menu_shows_summary(router, mock_callback, mock_service):
         arpu=103.0,
         arppu_yearly=1000.0,
         active_subscriptions=63,
+        active_by_type={"standard": 63},
         sold_subscription_months=712,
         paying_users=100,
         total_users=200,

@@ -191,6 +191,18 @@ are load-bearing, not cosmetic:
   legitimately be absent in a given month, servers never are.
   `SMonthlyPnL.expenses_entered` carries the flag; the P&L chart stays factual rather
   than back-filling run-rate into it.
+- **Completeness is counted from entered rows, never from amortised shares.** It comes
+  from `ExpenseDAO.get_entered_category_months` (rows whose `period_start` falls in that
+  month), deliberately *not* from `get_monthly_category_totals`. Deriving it from the
+  amortised totals is the trap: one annual payment spreads a share into twelve months
+  ahead, every one of them then looks "entered", and `get_run_rate` silently drops to
+  that single share with no banner shown — the #467 understatement, reintroduced. The
+  month's *value* still comes from the amortised totals: earlier quarterly and annual
+  payments really do pay for it.
+- **P&L is clipped at the current month.** Amortisation spreads shares into months that
+  haven't happened yet; left in, they draw as months with expenses, zero revenue and
+  -100% margin. The yearly expense card is *not* clipped (it answers "what does the year
+  cost"), so the chart columns deliberately sum to less than the card.
 - **Unit economics deliberately mixes windows.** Revenue per subscriber-month is
   yearly cash over sold subscriber-months; cost per subscriber is the current
   run-rate over subscriptions active *now*. Both denominators go through
@@ -205,11 +217,21 @@ api tests run on SQLite — Postgres-only SQL there would be entirely untested. 
 expense table is hand-filled (tens of rows a year), so selecting rows instead of
 `GROUP BY` costs nothing.
 
-Node breakdown gotcha: «RU авто» configs are stored with `node_name = RU_AUTO_NODE`
-but physically live on the cascade entry node, so `get_node_costs` attributes them to
-`settings_api.cascade_entry_node` (extracted from `[awgr] entry_node` by the same
-`model_validator` that pulls `vpn_node_names`). Without it the cascade entry shows
-full cost against zero subscribers and tops the idle-server list.
+Node breakdown gotchas — both are about configs whose `node_name` doesn't name the
+server they actually load:
+
+- «RU авто» configs are stored with `node_name = RU_AUTO_NODE` but physically live on
+  the cascade entry node, so `get_node_costs` attributes them to
+  `settings_api.cascade_entry_node` (extracted from `[awgr] entry_node` by the same
+  `model_validator` that pulls `vpn_node_names`). Without it the cascade entry shows
+  full cost against zero subscribers and tops the idle-server list.
+- Remnawave subscriptions are stored with `node_name = None` (one panel, all
+  locations), so `VPNConfigDAO.count_active_by_node` buckets them under
+  `REMNAWAVE_NODE` by `backend` instead of leaving them in `None`. Otherwise panel
+  subscribers landed in the «без привязки к ноде» row next to domain and ads, and its
+  ₽-per-subscriber was computed from unrelated numbers. The same name is accepted for
+  `Expense.node_name` (`SettingsAPI.expense_node_names` = `[vpn.nodes]` +
+  `REMNAWAVE_NODE`) so panel server payments have somewhere to go.
 
 README has the user-facing version of all this under «Финансовый дашборд» — keep the
 two in sync when metrics change.

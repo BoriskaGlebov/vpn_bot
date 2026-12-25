@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.core.config import settings_bot
 from shared.enums.expense_enum import ExpenseCategory
+from shared.vpn.locations import REMNAWAVE_LOCATION, REMNAWAVE_NODE
 
 
 class ExpenseAction(StrEnum):
@@ -127,16 +128,22 @@ def period_kb() -> InlineKeyboardMarkup:
 
 
 def node_kb() -> InlineKeyboardMarkup:
-    """Выбор ноды (из конфига) + «Без привязки».
+    """Выбор ноды (из конфига), панели Remnawave или «Без привязки».
+
+    Панель в `[vpn.nodes]` не описана, но её серверы тоже стоят денег, и в
+    разрезе расходов по нодам (#472) у неё своя строка — без этой кнопки
+    платёж за них пришлось бы вносить «без привязки» и он смешался бы с
+    доменом и рекламой.
 
     Returns
         InlineKeyboardMarkup: Клавиатура выбора VPN-ноды.
 
     """
     builder = InlineKeyboardBuilder()
-    for name in sorted(settings_bot.vpn.nodes.keys()):
+    node_names = [*sorted(settings_bot.vpn.nodes.keys()), REMNAWAVE_NODE]
+    for name in node_names:
         builder.button(
-            text=name,
+            text=REMNAWAVE_LOCATION if name == REMNAWAVE_NODE else name,
             callback_data=ExpenseNodeCB(node_name=name),
         )
     builder.button(
@@ -148,7 +155,7 @@ def node_kb() -> InlineKeyboardMarkup:
         callback_data=ExpenseCB(action=ExpenseAction.CANCEL),
     )
     cols = 2
-    node_count = len(settings_bot.vpn.nodes)
+    node_count = len(node_names)
     rows = [cols] * (node_count // cols)
     if node_count % cols:
         rows.append(node_count % cols)

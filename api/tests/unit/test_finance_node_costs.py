@@ -20,7 +20,8 @@ from api.vpn.dao import VPNConfigDAO
 from api.vpn.models import VPNConfig, VPNConfigStatus
 from shared.enums.admin_enum import RoleEnum
 from shared.enums.expense_enum import ExpenseCategory
-from shared.vpn.locations import RU_AUTO_NODE
+from shared.enums.vpn_enum import VPNBackend
+from shared.vpn.locations import REMNAWAVE_LOCATION, REMNAWAVE_NODE, RU_AUTO_NODE
 
 
 async def _role(session) -> Role:
@@ -56,6 +57,9 @@ def _patch_node_daos(costs, configs, *, entry_node="ru", display=None):
     exp_dao, vpn_dao, settings = exp.start(), vpn.start(), cfg.start()
     exp_dao.get_monthly_category_totals = AsyncMock(
         return_value={"2026-12": {"server": sum(costs.values())}}
+    )
+    exp_dao.get_entered_category_months = AsyncMock(
+        return_value={"2026-12": {"server"}}
     )
     exp_dao.get_monthly_node_totals = AsyncMock(return_value={"2026-12": costs})
     vpn_dao.count_active_by_node = AsyncMock(return_value=dict(configs))
@@ -188,6 +192,50 @@ async def test_expenses_without_node_get_their_own_row(service):
 
 
 @pytest.mark.asyncio
+async def test_remnawave_is_its_own_row_with_its_own_cost(service):
+    """Абоненты панели — отдельная строка со своей ценой за абонента.
+
+    Подписки Remnawave хранятся без ноды, и пока они попадали в строку «без
+    привязки», её ₽/абонента складывались из расхода на домен и числа
+    абонентов панели — из несвязанных чисел.
+    """
+    rows = await _rows(
+        service,
+        costs={"ru": 1764, REMNAWAVE_NODE: 2000, None: 245},
+        configs={"ru": 64, REMNAWAVE_NODE: 40},
+    )
+
+    panel = next(row for row in rows if row.node_name == REMNAWAVE_NODE)
+    assert panel.location == REMNAWAVE_LOCATION
+    assert panel.monthly_cost == 2000
+    assert panel.active_configs == 40
+    assert panel.cost_per_config == 50.0
+    assert panel.is_idle is False
+
+    no_node = next(row for row in rows if row.node_name is None)
+    assert no_node.active_configs == 0
+    assert no_node.cost_per_config is None
+
+
+@pytest.mark.asyncio
+async def test_remnawave_without_expenses_is_not_idle(service):
+    """Панель без размеченного расхода в простаивающие не попадает.
+
+    Платежи за её серверы могут быть ещё не размечены именем `remnawave`, и
+    тревога на строке с 40 абонентами приучила бы игнорировать бейдж.
+    """
+    rows = await _rows(
+        service,
+        costs={"ru": 1764},
+        configs={"ru": 64, REMNAWAVE_NODE: 40},
+    )
+
+    panel = next(row for row in rows if row.node_name == REMNAWAVE_NODE)
+    assert panel.monthly_cost == 0
+    assert panel.is_idle is False
+
+
+@pytest.mark.asyncio
 async def test_unknown_node_is_shown_not_hidden(service):
     """Нода, которой нет в конфиге, показывается сырым ключом.
 
@@ -208,6 +256,7 @@ async def test_no_rows_without_any_expenses(service):
     vpn = patch("api.finance.services.VPNConfigDAO")
     exp_dao, vpn_dao = exp.start(), vpn.start()
     exp_dao.get_monthly_category_totals = AsyncMock(return_value={})
+    exp_dao.get_entered_category_months = AsyncMock(return_value={})
     vpn_dao.count_active_by_node = AsyncMock(return_value={})
     try:
         rows = await service.get_node_costs(
@@ -258,6 +307,7 @@ async def test_count_active_by_node_ignores_deleted(session):
                 pub_key=uuid.uuid4().hex,
                 status=config_status,
                 node_name=node_name,
+                backend=VPNBackend.AMNEZIA,
             )
         )
     await session.flush()
@@ -265,6 +315,47 @@ async def test_count_active_by_node_ignores_deleted(session):
     counts = await VPNConfigDAO.count_active_by_node(session=session)
 
     assert counts == {"ru": 2, None: 1}
+
+
+@pytest.mark.asyncio
+async def test_count_active_by_node_buckets_remnawave_separately(session):
+    """Подписки панели считаются под своим ключом, а не теряются в `None`.
+
+    У них нет `node_name` (одна панель на все локации), но нагрузка на железо
+    от них такая же: в строке «без привязки к ноде» они смешивались с
+    доменом и рекламой.
+    """
+    role = await _role(session)
+    user = User(
+        telegram_id=777002,
+        username="panel_counter",
+        first_name="P",
+        last_name="C",
+        role=role,
+    )
+    session.add(user)
+    await session.flush()
+
+    for backend in (
+        VPNBackend.REMNAWAVE,
+        VPNBackend.REMNAWAVE,
+        VPNBackend.AMNEZIA,
+    ):
+        session.add(
+            VPNConfig(
+                user_id=user.id,
+                file_name=f"{backend.value}-{uuid.uuid4().hex[:6]}",
+                pub_key=uuid.uuid4().hex,
+                status=VPNConfigStatus.ACTIVE,
+                node_name=None,
+                backend=backend,
+            )
+        )
+    await session.flush()
+
+    counts = await VPNConfigDAO.count_active_by_node(session=session)
+
+    assert counts == {REMNAWAVE_NODE: 2, None: 1}
 
 
 @pytest.mark.asyncio

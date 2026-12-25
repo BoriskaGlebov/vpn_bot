@@ -83,6 +83,13 @@
             <div class="text-muted">
                 С абонента в месяц · {{ summary.active_subscriptions }} активных
             </div>
+            {% if summary.active_by_type %}
+            <div class="text-muted small">
+                {% for sub_type, count in summary.active_by_type | dictsort %}
+                    {{ sub_type }} {{ count }}{% if not loop.last %} · {% endif %}
+                {% endfor %}
+            </div>
+            {% endif %}
         </div>
     </div>
 </div>
@@ -267,7 +274,7 @@
     <div class="card">
         <div class="card-header">
             <h3 class="card-title">Расход по нодам</h3>
-            {% if node_costs and node_costs[0].is_idle %}
+            {% if node_costs | selectattr('is_idle') | first %}
             <span class="badge bg-danger ms-2">есть простаивающие</span>
             {% endif %}
         </div>
