@@ -23,10 +23,11 @@ class ExpenseService:
 
     @staticmethod
     def _validate_node_name(node_name: str | None) -> None:
-        """Проверяет, что имя ноды присутствует в конфиге vpn.nodes.
+        """Проверяет, что имя ноды допустимо для разметки расхода.
 
-        Если `vpn_node_names` пустое (тесты, минимальный конфиг без секции
-        [vpn.nodes]) — валидация пропускается.
+        Допустимы ноды из `[vpn.nodes]` и `REMNAWAVE_NODE` — множество
+        собирает `SettingsAPI.expense_node_names`. Если оно пустое (тесты,
+        минимальный конфиг без секции [vpn.nodes]) — валидация пропускается.
 
         Args:
             node_name: Имя ноды для проверки, или None (проверка не нужна).
@@ -37,7 +38,7 @@ class ExpenseService:
         """
         if node_name is None:
             return
-        known = settings_api.vpn_node_names
+        known = settings_api.expense_node_names
         if known and node_name not in known:
             raise InvalidNodeNameError(node_name=node_name, known=known)
 

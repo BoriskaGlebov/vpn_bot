@@ -43,3 +43,33 @@ def test_settings_api_loads_with_explicit_secrets():
 
     assert settings.session_secret.get_secret_value() == "explicit-session-secret"
     assert settings.internal_api_secret.get_secret_value() == "explicit-internal-secret"
+
+
+def test_cascade_entry_node_extracted_from_awgr_section():
+    """`[awgr] entry_node` доезжает до настроек api до отбрасывания extra-ключей.
+
+    Разрез расходов по нодам (#472) относит конфиги «RU авто» этой ноде:
+    без значения каскадные абоненты повисли бы отдельной строкой, а вход
+    каскада попал бы в простаивающие серверы.
+    """
+    settings = SettingsAPI(
+        _env_file=None,
+        db=_VALID_DB,
+        session_secret="x",
+        internal_api_secret="y",
+        awgr={"entry_node": "ru", "enabled": True},
+    )
+
+    assert settings.cascade_entry_node == "ru"
+
+
+def test_cascade_entry_node_absent_without_awgr_section():
+    """Без секции `[awgr]` значение остаётся None, а настройки собираются."""
+    settings = SettingsAPI(
+        _env_file=None,
+        db=_VALID_DB,
+        session_secret="x",
+        internal_api_secret="y",
+    )
+
+    assert settings.cascade_entry_node is None

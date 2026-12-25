@@ -27,16 +27,40 @@ class FinanceDashboardView(BaseView):
         async with async_session() as session:
             pnl = await service.get_monthly_pnl(session=session, year=year)
             summary = await service.get_yearly_summary(session=session, year=year)
-            breakeven = await service.get_breakeven(session=session)
+            # Run-rate считается один раз на страницу и передаётся дальше:
+            # карточка «Расходы в месяц», себестоимость абонента, разрез по
+            # нодам и безубыточность обязаны говорить об одном и том же
+            # месяце. Независимые расчёты — это механизм, которым дашборд
+            # начинает себе противоречить.
+            run_rate = await service.get_run_rate(session=session, on_date=now)
+            unit = await service.get_unit_economics(
+                session=session,
+                year=year,
+                run_rate=run_rate,
+            )
+            breakeven = await service.get_breakeven(
+                session=session,
+                economics=unit,
+                run_rate=run_rate,
+            )
+            node_costs = await service.get_node_costs(
+                session=session,
+                on_date=now,
+                run_rate=run_rate,
+            )
             trend = await service.get_trend(session=session, months=6)
             expense_by_cat = await ExpenseDAO.get_yearly_by_category(
                 session=session,
                 year=year,
             )
 
-        current_month_pnl = pnl[-1] if pnl else None
+        current_month = f"{now.year:04d}-{now.month:02d}"
+        current_month_pnl = next((p for p in pnl if p.month == current_month), None)
         current_month_rev = current_month_pnl.revenue if current_month_pnl else 0
         current_month_exp = current_month_pnl.expenses if current_month_pnl else 0
+        current_month_expenses_entered = bool(
+            current_month_pnl and current_month_pnl.expenses_entered
+        )
 
         breakeven_pct = (
             round(breakeven.current_monthly_payments / breakeven.payments_needed * 100)
@@ -45,6 +69,10 @@ class FinanceDashboardView(BaseView):
         )
 
         pnl_months = [p.month for p in pnl]
+        # MRR — срез на сейчас, а не ряд по месяцам: тянется ровной линией
+        # через весь график, чтобы пики кассы от годовых платежей было видно
+        # на её фоне.
+        pnl_mrr = [summary.mrr] * len(pnl_months)
         pnl_revenue = [p.revenue for p in pnl]
         pnl_expenses = [p.expenses for p in pnl]
         pnl_profit = [p.profit for p in pnl]
@@ -62,11 +90,17 @@ class FinanceDashboardView(BaseView):
             "title": "Финансы",
             "year": year,
             "summary": summary,
+            "current_month": current_month,
             "current_month_rev": current_month_rev,
             "current_month_exp": current_month_exp,
+            "current_month_expenses_entered": current_month_expenses_entered,
             "breakeven": breakeven,
+            "unit": unit,
+            "node_costs": node_costs,
+            "run_rate": run_rate,
             "breakeven_pct": min(breakeven_pct, 100),
             "pnl_months": pnl_months,
+            "pnl_mrr": pnl_mrr,
             "pnl_revenue": pnl_revenue,
             "pnl_expenses": pnl_expenses,
             "pnl_profit": pnl_profit,

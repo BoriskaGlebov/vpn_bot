@@ -11,6 +11,9 @@ from api.finance.schemas import (
     SBreakevenInfo,
     SMonthlyPnL,
     SMonthlyTrend,
+    SNodeCost,
+    SRunRate,
+    SUnitEconomics,
     SYearlySummary,
 )
 from api.finance.services import FinanceService
@@ -104,6 +107,99 @@ async def get_breakeven(
 
     """
     return await service.get_breakeven(session=session)
+
+
+@router.get(
+    "/unit-economics",
+    response_model=SUnitEconomics,
+    status_code=status.HTTP_200_OK,
+    summary="Экономика одного абонента",
+    description=(
+        "Выручка на абонент-месяц против себестоимости абонента, маржа на "
+        "абонента и безубыточность в абонентах. Отрицательная маржа означает "
+        "структурный убыток на каждом подписчике."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_unit_economics(
+    year: int = Query(default_factory=lambda: date.today().year, ge=2000, le=2100),
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> SUnitEconomics:
+    """Возвращает экономику одного абонента.
+
+    Args:
+        year: Год для выручки (по умолчанию текущий).
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        SUnitEconomics: Выручка, себестоимость и маржа на абонента.
+
+    """
+    return await service.get_unit_economics(session=session, year=year)
+
+
+@router.get(
+    "/node-costs",
+    response_model=list[SNodeCost],
+    status_code=status.HTTP_200_OK,
+    summary="Расходы в разрезе нод",
+    description=(
+        "Расход на ноду и число активных конфигов на ней. Ноды с расходом и "
+        "нулём конфигов идут первыми — это простаивающие серверы. Конфиги "
+        "каскада засчитаны входной ноде, на которой физически живут."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_node_costs(
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> list[SNodeCost]:
+    """Возвращает разрез расходов по нодам.
+
+    Args:
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        list[SNodeCost]: Строки разреза, простаивающие ноды первыми.
+
+    """
+    return await service.get_node_costs(session=session)
+
+
+@router.get(
+    "/run-rate",
+    response_model=SRunRate,
+    status_code=status.HTTP_200_OK,
+    summary="Расходы в месяц (run-rate)",
+    description=(
+        "Текущая стоимость содержания сервиса в месяц — амортизированный итог "
+        "последнего месяца, по которому расходы внесены. Поле "
+        "`is_current_month` говорит, актуальна ли цифра или взята из прошлого "
+        "месяца, потому что текущий ещё не заполнен."
+    ),
+    responses=ADMIN_RESPONSES,
+    dependencies=[Depends(check_admin_role)],
+)
+async def get_run_rate(
+    service: FinanceService = Depends(get_finance_service),
+    session: AsyncSession = Depends(get_session),
+) -> SRunRate:
+    """Возвращает расходы в месяц по run-rate.
+
+    Args:
+        service: Сервис финансовой аналитики.
+        session: Асинхронная SQLAlchemy-сессия.
+
+    Returns
+        SRunRate: Расходы за опорный месяц и сам опорный месяц.
+
+    """
+    return await service.get_run_rate(session=session)
 
 
 @router.get(

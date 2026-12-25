@@ -5,6 +5,7 @@ import pytest
 from bot.expense.keyboards.inline_kb import (
     ExpenseAction,
     ExpenseCB,
+    ExpenseNodeCB,
     category_kb,
     confirm_kb,
     expense_menu_kb,
@@ -14,6 +15,7 @@ from bot.expense.keyboards.inline_kb import (
     skip_kb,
 )
 from shared.enums.expense_enum import ExpenseCategory
+from shared.vpn.locations import REMNAWAVE_NODE
 
 
 def _flatten_buttons(kb):
@@ -63,14 +65,32 @@ def test_period_kb_callback():
 
 
 def test_node_kb_buttons():
-    """node_kb содержит кнопки для каждой ноды + «Без привязки» + «Отмена»."""
+    """node_kb: ноды + панель Remnawave + «Без привязки» + «Отмена»."""
     from bot.core.config import settings_bot
 
     kb = node_kb()
     buttons = _flatten_buttons(kb)
-    # ноды + «Без привязки» + «Отмена»
-    expected = len(settings_bot.vpn.nodes) + 2
+    # ноды + Remnawave + «Без привязки» + «Отмена»
+    expected = len(settings_bot.vpn.nodes) + 3
     assert len(buttons) == expected
+
+
+def test_node_kb_has_remnawave_button():
+    """Платёж за серверы панели должно быть чем разметить из бота.
+
+    Панели нет в `[vpn.nodes]`, и без своей кнопки её расход пришлось бы
+    вносить «без привязки» — там он смешивается с доменом и рекламой, и
+    разрез по нодам (#472) снова считает цену за абонента из несвязанных
+    чисел.
+    """
+    buttons = _flatten_buttons(node_kb())
+    nodes = {
+        ExpenseNodeCB.unpack(b.callback_data).node_name
+        for b in buttons
+        if b.callback_data.startswith(ExpenseNodeCB.__prefix__)
+    }
+
+    assert REMNAWAVE_NODE in nodes
 
 
 def test_confirm_kb_two_buttons():

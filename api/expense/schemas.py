@@ -15,7 +15,8 @@ class SExpenseCreate(BaseModel):
         period_start (date): Начало периода расхода.
         period_end (date | None): Конец периода (None для разовых расходов).
         node_name (str | None): Имя VPN-ноды, если расход привязан к ноде.
-        is_recurring (bool): Признак периодического расхода.
+        recurrence_months (int): Сколько месяцев покрывает платёж (1 — разовый
+            или ежемесячный, 3 — квартал, 12 — год).
 
     """
 
@@ -25,7 +26,7 @@ class SExpenseCreate(BaseModel):
     period_start: date
     period_end: date | None = None
     node_name: str | None = Field(None, max_length=64)
-    is_recurring: bool = True
+    recurrence_months: int = Field(1, ge=1)
 
 
 class SExpenseUpdate(BaseModel):
@@ -40,7 +41,7 @@ class SExpenseUpdate(BaseModel):
         period_start (date | None): Новая дата начала периода.
         period_end (date | None): Новая дата конца периода.
         node_name (str | None): Новое имя ноды.
-        is_recurring (bool | None): Новый признак периодичности.
+        recurrence_months (int | None): Новое число покрываемых месяцев.
 
     """
 
@@ -50,7 +51,7 @@ class SExpenseUpdate(BaseModel):
     period_start: date | None = None
     period_end: date | None = None
     node_name: str | None = Field(None, max_length=64)
-    is_recurring: bool | None = None
+    recurrence_months: int | None = Field(None, ge=1)
 
 
 class SExpenseRead(BaseModel):
@@ -64,7 +65,7 @@ class SExpenseRead(BaseModel):
         period_start (date): Начало периода.
         period_end (date | None): Конец периода.
         node_name (str | None): Имя ноды.
-        is_recurring (bool): Признак периодичности.
+        recurrence_months (int): Сколько месяцев покрывает платёж.
         created_at (datetime): Дата и время создания записи.
         updated_at (datetime): Дата и время последнего обновления.
 
@@ -77,7 +78,7 @@ class SExpenseRead(BaseModel):
     period_start: date
     period_end: date | None
     node_name: str | None
-    is_recurring: bool
+    recurrence_months: int
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
@@ -92,12 +93,14 @@ class SExpenseFilter(BaseModel):
         id (int | None): Фильтр по ID.
         category (ExpenseCategory | None): Фильтр по категории.
         node_name (str | None): Фильтр по имени ноды.
+        recurrence_months (int | None): Фильтр по числу покрываемых месяцев.
 
     """
 
     id: int | None = None
     category: ExpenseCategory | None = None
     node_name: str | None = None
+    recurrence_months: int | None = Field(None, ge=1)
 
 
 class SMonthlyExpenseSummary(BaseModel):
